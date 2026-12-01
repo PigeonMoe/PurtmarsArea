@@ -1,6 +1,10 @@
-> 本分支的 Horizon 26.3 原生插件预览，请见 [Horizon 说明](horizon/README.md)。以下是 Paper 26.2 维护版的使用说明。
+# PurtmarsArea
 
-# PurtmarsArea 2.1.1
+默认开发分支为 `Horizon`，后续更新在此分支发布。Horizon 26.3 使用 `purtmarsarea.hmod`，安装和构建步骤见 [Horizon 说明](horizon/README.md)。
+
+最新版同时提供一份 Paper 26.2 的 `PurtmarsArea.jar`（2.1.1+26.2）。可用同页的 `SHA256SUMS` 校验下载，用 `verification.json` 查看两个版本各自的验证范围。[下载最新版](https://github.com/PigeonMoe/PurtmarsArea/releases/latest)
+
+## Paper 26.2 使用说明
 
 面向 **Paper 26.2 / Java 25+** 的领地核心插件。基础框架使用 **TabooLib 6.3.0-0e3a911**，Gradle 构建插件 **2.0.39**。不需要安装旧版独立 TabooLib 插件。
 
