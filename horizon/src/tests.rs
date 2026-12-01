@@ -20,10 +20,11 @@ fn area(id: u128, pos: [i32; 3], edge: i32) -> Area {
 #[test]
 fn paper_admin_diagnostics_show_localized_counters_and_recent_explosions() {
     use mod_api::{
-        CommandInvocation, CommandSource, DimensionKey, PermissionLevel, RunModCommandEvent,
-        testing::FakeHost,
+        CommandInvocation, CommandSource, DimensionKey, ExplosionBlocksEvent, PermissionLevel,
+        RunModCommandEvent, testing::FakeHost,
     };
 
+    let dir = tempfile::tempdir().unwrap();
     let plugin = crate::Mod::default();
     let mut host = FakeHost::new();
     let source = CommandSource::Console {
@@ -54,11 +55,25 @@ fn paper_admin_diagnostics_show_localized_counters_and_recent_explosions() {
 
     {
         let mut service = plugin.service();
+        service.start(dir.path().into());
         for flag in [Flag::Fire, Flag::Build, Flag::Build] {
             service.denial(GUEST, flag);
         }
         for x in 0..12 {
-            service.explosion("minecraft:overworld", [f64::from(x), 64.0, 0.0], &[]);
+            let entity_source = x % 2 == 0;
+            service.explosion(&mut ExplosionBlocksEvent {
+                dimension: "minecraft:overworld",
+                source_id: if entity_source {
+                    "minecraft:tnt_minecart"
+                } else {
+                    "minecraft:air"
+                },
+                entity_source,
+                origin: [x, 64, 0],
+                local_second: 13 * 3_600 + 41 * 60 + if entity_source { 0 } else { 12 },
+                blocks: &mut Vec::new(),
+                cancelled: false,
+            });
         }
     }
     assert_eq!(
@@ -73,7 +88,15 @@ fn paper_admin_diagnostics_show_localized_counters_and_recent_explosions() {
     assert_eq!(explosions[0], "最近 10 次爆炸（本次启动，新到旧）：");
     assert_eq!(explosions.len(), 11);
     for (row, x) in explosions[1..].iter().zip((2..12).rev()) {
-        assert!(row.contains(&format!("minecraft:overworld {x}.00,64.00,0.00")));
+        let time_source = if x % 2 == 0 {
+            "13:41 | TNT_MINECART"
+        } else {
+            "13:41:12 | BLOCK:AIR"
+        };
+        assert_eq!(
+            row,
+            &format!("{time_source} | world {x},64,0 | 候选方块 0 | 受保护 0 | 未命中保护范围"),
+        );
     }
 }
 
@@ -1046,22 +1069,40 @@ fn failed_mutation_keeps_in_memory_protected_land() {
 
 #[test]
 fn one_protected_candidate_blocks_the_batch_and_preserves_core_when_explosions_are_allowed() {
+    use mod_api::ExplosionBlocksEvent;
+
     let dir = tempfile::tempdir().unwrap();
     let mut service = Service::default();
     service.start(dir.path().into());
     service.index.add(area(1, [0, 64, 0], 8)).unwrap();
-    assert!(!service.explosion("minecraft:overworld", [0.0, 65.0, 0.0], &[]));
-    assert!(service.explosions[0].contains("候选方块 0 | 受保护 0"));
-    assert!(service.explosion(
-        "minecraft:overworld",
-        [4.0, 65.0, 0.0],
-        &[[4, 64, 0], [3, 64, 0]]
-    ));
-    assert!(!service.explosion(
-        "minecraft:overworld",
-        [4.0, 65.0, 0.0],
-        &[[4, 64, 0], [5, 64, 0]]
-    ));
+    let blast = |service: &mut Service, dimension, positions: &[_]| {
+        let mut blocks = positions.to_vec();
+        service.explosion(&mut ExplosionBlocksEvent {
+            dimension,
+            source_id: "minecraft:creeper",
+            entity_source: true,
+            origin: [4, 65, -1],
+            local_second: 59,
+            blocks: &mut blocks,
+            cancelled: false,
+        });
+        blocks
+    };
+    let overworld = "minecraft:overworld";
+    assert!(
+        blast(
+            &mut service,
+            overworld,
+            &[[4, 64, 0], [3, 64, 0], [-4, 64, 0]]
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        service.explosions[0],
+        "00:00:59 | CREEPER | world 4,65,-1 | 候选方块 3 | 受保护 2 | 已取消整批方块破坏 | 首个命中 world 3,64,0",
+    );
+    let outside = [[4, 64, 0], [5, 64, 0]];
+    assert_eq!(blast(&mut service, overworld, &outside), outside);
     service
         .index
         .areas
@@ -1069,90 +1110,85 @@ fn one_protected_candidate_blocks_the_batch_and_preserves_core_when_explosions_a
         .unwrap()
         .flags
         .insert(Flag::Explosion, true);
-    assert!(!service.explosion(
-        "minecraft:overworld",
-        [0.0, 65.0, 0.0],
-        &[[1, 64, 0], [2, 64, 0]]
-    ));
-    assert!(service.explosion(
-        "minecraft:overworld",
-        [0.0, 65.0, 0.0],
-        &[[1, 64, 0], [0, 64, 0]]
-    ));
-    assert!(service.explosions[0].contains("首个命中 0,64,0"));
+    let inside = [[1, 64, 0], [2, 64, 0]];
+    assert_eq!(blast(&mut service, overworld, &inside), inside);
+    assert!(blast(&mut service, overworld, &[[1, 64, 0], [0, 64, 0]]).is_empty());
+    assert!(service.explosions[0].ends_with("首个命中 world 0,64,0"));
+
     for _ in 0..20 {
-        assert!(!service.explosion("minecraft:the_nether", [0.0, 65.0, 0.0], &[[0, 64, 0]]));
+        assert_eq!(blast(&mut service, "minecraft:the_nether", &inside), inside);
     }
     assert_eq!(service.explosions.len(), 10);
+    assert_eq!(
+        service.explosions[0],
+        "00:00:59 | CREEPER | world_nether 4,65,-1 | 候选方块 2 | 受保护 0 | 未命中保护范围",
+    );
 }
 
 #[test]
-fn wind_burst_checks_claims_before_later_block_listeners() {
+fn paper_blast_filters_at_high_priority_and_reports_only_the_block_phase() {
     use crate::model::Point;
     use mod_api::{
-        Backend, BackendRef, BlockKey, BlockState, BlockStateRecord, Hooks, Host, LevelRef,
-        ModEntry, ServerHost, WindBurstEvent,
-        prelude::{EntitiesHost, KeysHost, LevelsBackend},
+        ExplosionBlocksEvent, Flow, Hooks, ModEntry, ServerHost,
+        __private::ExplosionBlocksCall,
         testing::{FakeHost, with_dispatch},
     };
     use std::sync::{Arc, Mutex};
 
     const WORLD: &str = "minecraft:overworld";
     const CORE: Point = [0, 64, 0];
-    const AIR: Point = [2, 64, 0];
     const INSIDE: Point = [3, 64, 0];
     const OUTSIDE: Point = [4, 64, 0];
+    const REWRITTEN: Point = [5, 64, 0];
 
-    // FakeHost's block table is unresolved in this unit test. Supply the
-    // candidate cells and distinguish explicit air from an unloaded cell.
-    struct BurstHost(LevelRef);
-    impl Host for BurstHost {
-        fn backend(&self) -> Option<BackendRef<'_>> {
-            Some(mod_api::__private::parts_installation::backend_ref(self))
-        }
-    }
-    impl EntitiesHost for BurstHost {
-        fn level(&self, dimension: &str) -> Option<LevelRef> {
-            (dimension == WORLD).then_some(self.0)
-        }
-    }
-    impl KeysHost for BurstHost {
-        fn block_key(&self, id: &str) -> Option<BlockKey> {
-            let slot = match id {
-                "minecraft:air" => 0,
-                "minecraft:cave_air" => 1,
-                "minecraft:void_air" => 2,
-                "minecraft:stone" => 3,
-                _ => return None,
-            };
-            Some(mod_api::__private::parts_installation::block_key(slot))
-        }
-    }
-    mod_api::impl_host_areas!(BurstHost, except(entities, keys));
-    impl Backend for BurstHost {}
-    impl LevelsBackend for BurstHost {
-        fn level_block_state(&self, level: LevelRef, pos: Point) -> Option<BlockState> {
-            if level != self.0 {
-                return None;
+    struct DefaultModifier;
+
+    #[mod_api::__subscriptions]
+    impl Hooks for DefaultModifier {
+        fn explosion_blocks(
+            &self,
+            _: &mut dyn ServerHost,
+            event: &mut ExplosionBlocksEvent<'_>,
+        ) -> Flow {
+            if event.blocks.as_slice() == [REWRITTEN] {
+                *event.blocks = vec![INSIDE, OUTSIDE];
             }
-            let id = match pos {
-                AIR => "minecraft:cave_air",
-                CORE | INSIDE | OUTSIDE => "minecraft:stone",
-                _ => return None,
-            };
-            Some(BlockStateRecord::new(self.block_key(id)?, 0).into())
+            Flow::Continue
         }
     }
-    mod_api::impl_backend_areas!(BurstHost, except(levels));
-    impl ServerHost for BurstHost {}
-    mod_api::impl_server_host_areas!(BurstHost);
 
     struct LaterListener(Arc<Mutex<Vec<Vec<Point>>>>);
 
     #[mod_api::__subscriptions]
     impl Hooks for LaterListener {
-        fn wind_burst(&self, _: &mut dyn ServerHost, event: &mut WindBurstEvent<'_>) {
+        #[listener(priority = -200)]
+        fn explosion_blocks(
+            &self,
+            _: &mut dyn ServerHost,
+            event: &mut ExplosionBlocksEvent<'_>,
+        ) -> Flow {
+            if event.blocks.is_empty() {
+                event.blocks.push(INSIDE);
+            }
             self.0.lock().unwrap().push(event.blocks.clone());
+            Flow::Continue
+        }
+    }
+
+    struct CancelledObserver(Arc<Mutex<Vec<Vec<Point>>>>);
+
+    #[mod_api::__subscriptions]
+    impl Hooks for CancelledObserver {
+        #[listener(priority = -300, receive_cancelled)]
+        fn explosion_blocks(
+            &self,
+            _: &mut dyn ServerHost,
+            event: &mut ExplosionBlocksEvent<'_>,
+        ) -> Flow {
+            if event.cancelled {
+                self.0.lock().unwrap().push(event.blocks.clone());
+            }
+            Flow::Continue
         }
     }
 
@@ -1168,27 +1204,56 @@ fn wind_burst_checks_claims_before_later_block_listeners() {
     }
     mod_api::__private::initialize().unwrap();
     let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
-    let mut host = BurstHost(FakeHost::new().level.level());
+    let mut host = FakeHost::new();
     let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_cancelled = Arc::new(Mutex::new(Vec::new()));
     let mods = [
         ModEntry::new("observer", Box::new(LaterListener(seen.clone()))),
+        ModEntry::new("modifier", Box::new(DefaultModifier)),
+        ModEntry::new(
+            "cancelled_observer",
+            Box::new(CancelledObserver(seen_cancelled.clone())),
+        ),
         ModEntry::new("purtmarsarea", Box::new(plugin)),
     ]
     .into();
     with_dispatch(mods, || {
-        let mut wind = |positions: [Point; 2], expected: &[Point]| {
+        let mut legacy = vec![OUTSIDE, INSIDE];
+        mod_api::dispatch_wind_burst(&mut host, WORLD, [4.0, 64.5, 0.5], &mut legacy);
+        mod_api::dispatch_explosion_detonate(
+            &mut host,
+            WORLD,
+            [4.0, 64.5, 0.5],
+            &mut Vec::new(),
+            &mut legacy,
+        );
+        assert_eq!(legacy, [OUTSIDE, INSIDE]);
+        assert!(claims.lock().unwrap().explosions.is_empty());
+
+        let mut emit = |positions: &[Point], already_cancelled| {
             let mut blocks = positions.to_vec();
-            mod_api::dispatch_wind_burst(
+            let mut cancel = already_cancelled;
+            mod_api::dispatch_explosion_blocks(
                 &mut host,
-                WORLD,
-                [4.0, 64.5, 0.5],
-                &mut blocks,
+                ExplosionBlocksCall {
+                    dimension: WORLD,
+                    source_id: "minecraft:wind_charge",
+                    entity_source: true,
+                    origin: OUTSIDE,
+                    local_second: 9 * 3_600,
+                    blocks: &mut blocks,
+                    cancel: &mut cancel,
+                },
             );
-            assert_eq!(blocks, expected);
-            assert_eq!(seen.lock().unwrap().last().unwrap(), expected);
+            (cancel, blocks)
         };
-        wind([OUTSIDE, AIR], &[OUTSIDE, AIR]);
-        wind([OUTSIDE, INSIDE], &[]);
+        assert_eq!(emit(&[OUTSIDE], false), (false, vec![OUTSIDE]));
+        assert_eq!(emit(&[OUTSIDE, INSIDE], false), (true, Vec::new()));
+        assert_eq!(emit(&[REWRITTEN], false), (true, Vec::new()));
+        assert_eq!(
+            claims.lock().unwrap().explosions[0],
+            "09:00 | WIND_CHARGE | world 4,64,0 | 候选方块 2 | 受保护 1 | 已取消整批方块破坏 | 首个命中 world 3,64,0",
+        );
         claims
             .lock()
             .unwrap()
@@ -1198,8 +1263,26 @@ fn wind_burst_checks_claims_before_later_block_listeners() {
             .unwrap()
             .flags
             .insert(Flag::Explosion, true);
-        wind([OUTSIDE, INSIDE], &[OUTSIDE, INSIDE]);
-        wind([OUTSIDE, CORE], &[]);
+        assert_eq!(
+            emit(&[OUTSIDE, INSIDE], false),
+            (false, vec![OUTSIDE, INSIDE])
+        );
+        assert_eq!(emit(&[OUTSIDE, CORE], false), (true, Vec::new()));
+        assert_eq!(emit(&[CORE], true), (true, vec![CORE]));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [vec![OUTSIDE], vec![OUTSIDE, INSIDE]]
+        );
+        assert_eq!(
+            *seen_cancelled.lock().unwrap(),
+            [Vec::new(), Vec::new(), Vec::new(), vec![CORE]]
+        );
+        let service = claims.lock().unwrap();
+        assert_eq!(service.explosions.len(), 5);
+        assert_eq!(
+            service.explosions[0],
+            "09:00 | WIND_CHARGE | world 4,64,0 | 候选方块 2 | 受保护 1 | 已取消整批方块破坏 | 首个命中 world 0,64,0",
+        );
     });
 }
 

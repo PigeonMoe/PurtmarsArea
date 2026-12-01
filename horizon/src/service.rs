@@ -395,21 +395,33 @@ impl Service {
         Some(owner)
     }
 
-    pub fn explosion(&mut self, dimension: &str, center: [f64; 3], blocks: &[Point]) -> bool {
-        let (hits, first) = blocks.iter().fold((0, None), |(hits, first), &p| {
+    pub fn explosion(&mut self, event: &mut mod_api::ExplosionBlocksEvent<'_>) -> bool {
+        if self.store.is_none() {
+            return false;
+        }
+        let dimension = event.dimension;
+        let (hits, first) = event.blocks.iter().fold((0, None), |(hits, first), &p| {
             if self.core(dimension, p).is_some() || !self.natural(dimension, p, Flag::Explosion) {
                 (hits + 1, first.or(Some(p)))
             } else {
                 (hits, first)
             }
         });
-        let [x, y, z] = center;
+        let world = self.world(dimension);
+        let coordinates = |[x, y, z]: Point| format!("{world} {x},{y},{z}");
+        let time = explosion_local_time(event.local_second);
+        let source = explosion_source_label(event.source_id, event.entity_source);
         let mut line = format!(
-            "爆炸 | {dimension} {x:.2},{y:.2},{z:.2} | 候选方块 {} | 受保护 {hits}",
-            blocks.len()
+            "{time} | {source} | {} | 候选方块 {} | 受保护 {hits}",
+            coordinates(event.origin),
+            event.blocks.len(),
         );
-        if let Some([x, y, z]) = first {
-            line.push_str(&format!(" | 已取消整批方块破坏 | 首个命中 {x},{y},{z}"));
+        if let Some(pos) = first {
+            line.push_str(&format!(
+                " | 已取消整批方块破坏 | 首个命中 {}",
+                coordinates(pos)
+            ));
+            event.blocks.clear();
         } else {
             line.push_str(" | 未命中保护范围");
         }
@@ -654,6 +666,30 @@ impl Service {
             );
             Ok(())
         })
+    }
+}
+
+fn explosion_local_time(local_second: u32) -> String {
+    let hours = local_second / 3_600;
+    let minutes = local_second / 60 % 60;
+    let seconds = local_second % 60;
+    if seconds == 0 {
+        format!("{hours:02}:{minutes:02}")
+    } else {
+        format!("{hours:02}:{minutes:02}:{seconds:02}")
+    }
+}
+
+fn explosion_source_label(source_id: &str, entity_source: bool) -> String {
+    // The registered vanilla names match the modern Paper enum spellings.
+    // A custom registry ID has no corresponding Paper enum constant.
+    let name = source_id
+        .strip_prefix("minecraft:")
+        .map_or_else(|| source_id.to_owned(), str::to_ascii_uppercase);
+    if entity_source {
+        name
+    } else {
+        format!("BLOCK:{name}")
     }
 }
 

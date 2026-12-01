@@ -15,12 +15,12 @@ mod travel;
 mod tests;
 
 use mod_api::{
-    BlockSpreadEvent, BreakBlockEvent, EntityPlaceEvent, ExplosionDetonateEvent, FillBucketEvent,
+    BlockSpreadEvent, BreakBlockEvent, EntityPlaceEvent, ExplosionBlocksEvent, FillBucketEvent,
     Flow, Hooks, HostBlockStates, HostSide, InteractionResult, ItemPickedUpEvent, LevelDimension,
     LevelHost, PistonPreEvent, Placement, PlayerLoggedInEvent, PlayerLoggedOutEvent,
     PlayerMoveEvent, PlayerPositionCommittedEvent, PlayerRef, RegisterCommandsEvent, Registrar,
     RegistrationContext, RightClickBlockEvent, RightClickItemEvent, RunModCommandEvent, ServerHost,
-    ServerStartedEvent, ServerStoppingEvent, ServerTickEvent, Text, TriState, WindBurstEvent,
+    ServerStartedEvent, ServerStoppingEvent, ServerTickEvent, Text, TriState,
 };
 use model::{Flag, Point};
 use service::{Actor, Service};
@@ -1405,17 +1405,14 @@ impl Hooks for Mod {
         }
     }
 
-    fn explosion_detonate(
+    // Paper's HIGHEST checks the block list after ordinary modifiers.
+    #[listener(priority = -100)]
+    fn explosion_blocks(
         &self,
-        host: &mut dyn ServerHost,
-        event: &mut ExplosionDetonateEvent<'_>,
-    ) {
-        self.filter_explosion_blocks(host, event.dimension, event.center, event.blocks);
-    }
-
-    #[listener(priority = 100)]
-    fn wind_burst(&self, host: &mut dyn ServerHost, event: &mut WindBurstEvent<'_>) {
-        self.filter_explosion_blocks(host, event.dimension, event.center, event.blocks);
+        _: &mut dyn ServerHost,
+        event: &mut ExplosionBlocksEvent<'_>,
+    ) -> Flow {
+        flow(self.service().explosion(event))
     }
 
     fn block_spread(&self, host: &dyn LevelHost, event: &mut BlockSpreadEvent<'_>) -> Flow {
@@ -1478,38 +1475,6 @@ impl Mod {
             dimension,
             pos,
         ))
-    }
-
-    fn filter_explosion_blocks(
-        &self,
-        host: &dyn mod_api::Host,
-        dimension: &str,
-        center: [f64; 3],
-        candidates: &mut Vec<Point>,
-    ) {
-        let mut service = self.service();
-        if service.store.is_none() {
-            return;
-        }
-        let Some(level) = host.level(dimension) else {
-            return;
-        };
-        // Paper's explosion block list excludes air. Unloaded cells cannot be hit
-        // either. Keep the engine's original positions for an admitted blast.
-        let air = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"]
-            .map(|name| host.block_key(name));
-        let blocks: Vec<_> = candidates
-            .iter()
-            .copied()
-            .filter(|&pos| {
-                level
-                    .block_state(host, pos)
-                    .is_some_and(|state| !air.contains(&Some(state.block())))
-            })
-            .collect();
-        if service.explosion(dimension, center, &blocks) {
-            candidates.clear();
-        }
     }
 
     fn service(&self) -> MutexGuard<'_, Service> {
