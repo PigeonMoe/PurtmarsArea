@@ -61,7 +61,16 @@ pub struct Service {
 }
 
 impl Service {
+    #[cfg(test)]
     pub fn start(&mut self, path: PathBuf) {
+        self.start_validated(path, |_| Ok(()));
+    }
+
+    pub fn start_validated(
+        &mut self,
+        path: PathBuf,
+        validate: impl FnOnce(&Config) -> Result<(), String>,
+    ) {
         *self = Self {
             store: Some(Store::new(path)),
             ..Self::default()
@@ -79,7 +88,7 @@ impl Service {
                 Err(error) => eprintln!("[PurtmarsArea] 无法载入玩家记录：{error}"),
             }
         }
-        let _ = self.reload();
+        let _ = self.reload(validate);
     }
 
     pub fn seed_known(
@@ -105,7 +114,10 @@ impl Service {
         Ok(())
     }
 
-    pub fn reload(&mut self) -> Result<(), String> {
+    pub fn reload(
+        &mut self,
+        validate: impl FnOnce(&Config) -> Result<(), String>,
+    ) -> Result<(), String> {
         self.member_inputs.clear();
         self.occupations.clear();
         self.menus.clear();
@@ -113,7 +125,10 @@ impl Service {
         let store = self.store.as_ref().ok_or("领地插件尚未加载")?;
         match store
             .config()
-            .and_then(|config| store.load().map(|index| (config, index)))
+            .and_then(|config| {
+                validate(&config)?;
+                store.load().map(|index| (config, index))
+            })
         {
             Ok((config, index)) => {
                 self.index = index;

@@ -256,7 +256,7 @@ pub fn run(
             "已保存领地".into()
         }
         "load" | "reload" => {
-            service.reload()?;
+            service.reload(|config| cores::validate(host, config))?;
             let count = service.index.areas.len();
             drop(service);
             host.commands().refresh_commands();

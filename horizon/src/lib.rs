@@ -34,7 +34,6 @@ struct Mod {
     service: Arc<Mutex<Service>>,
     boundary_particle: std::sync::OnceLock<mod_api::ParticleKey>,
     survey_particle: std::sync::OnceLock<mod_api::ParticleKey>,
-    registered_materials: std::sync::OnceLock<std::collections::BTreeSet<String>>,
     slimefun_loaded: std::sync::atomic::AtomicBool,
     travel: travel::Travel,
 }
@@ -50,22 +49,6 @@ impl Hooks for Mod {
         let _ = self
             .survey_particle
             .set(register.particle_key("minecraft:electric_spark"));
-        let config = store::Store::new(data_path()).config();
-        let Ok(config) = config else { return };
-        let materials: std::collections::BTreeSet<_> = config
-            .cores
-            .values()
-            .map(|core| cores::item_id(&core.item))
-            .collect();
-        for id in &materials {
-            let key = register.item_key(id);
-            register.attach_item_part(
-                key,
-                "purtmarsarea:core-placement",
-                Arc::new(cores::CorePlacement(self.service.clone())),
-            );
-        }
-        let _ = self.registered_materials.set(materials);
         self.slimefun_loaded.store(
             context.mods().get("slimefun").is_some(),
             std::sync::atomic::Ordering::Relaxed,
@@ -75,7 +58,7 @@ impl Hooks for Mod {
     fn server_started(&self, host: &mut dyn ServerHost, event: &mut ServerStartedEvent) {
         if event.dedicated {
             let mut service = self.service();
-            service.start(data_path());
+            service.start_validated(data_path(), |config| cores::validate(host, config));
             if let Some(world) = host.world_dir()
                 && let Err(error) = service.seed_known(&host.instance_dir(), &world)
             {
@@ -281,29 +264,6 @@ impl Hooks for Mod {
             ) else {
                 return Flow::Cancel;
             };
-            let configured_material = self
-                .service()
-                .config
-                .as_ref()
-                .and_then(|config| config.cores.get(&core_id))
-                .map(|core| cores::item_id(&core.item));
-            let placed_material = event.state.block().id(host);
-            if configured_material.as_deref() != Some(&placed_material) {
-                tell(
-                    host,
-                    player,
-                    "核心材质与当前配置不一致，请联系管理员重新发放",
-                );
-                return Flow::Cancel;
-            }
-            if !self
-                .registered_materials
-                .get()
-                .is_some_and(|materials| materials.contains(&placed_material))
-            {
-                tell(host, player, "新核心材质需要重启服务器才能使用");
-                return Flow::Cancel;
-            }
             let prepared = self.service().validate_create(
                 &actor,
                 dimension,
@@ -332,6 +292,14 @@ impl Hooks for Mod {
             return Flow::Cancel;
         }
         Flow::Continue
+    }
+
+    fn block_item_placed(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut mod_api::BlockItemPlacedEvent<'_>,
+    ) {
+        cores::placed(self, host, event);
     }
 
     fn entity_item_place_pre(

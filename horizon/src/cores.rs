@@ -1,9 +1,12 @@
-use crate::{Service, message, presentation, store::Item, tell};
-use mod_api::{
-    Compound, HostTransaction, Identifier, ItemPart, ItemStack, OnBlockPlacedByEvent, PlayerRef,
-    ServerHost, Tag,
+use crate::{
+    Mod, message, presentation,
+    store::{Config, Item},
+    tell,
 };
-use std::sync::{Arc, Mutex};
+use mod_api::{
+    BlockItemPlacedEvent, Compound, HostBlockStates, HostTransaction, Identifier, ItemKey,
+    ItemStack, PlayerRef, ServerHost, Tag,
+};
 use uuid::Uuid;
 
 const CORE: &str = "purtmarsarea:core";
@@ -121,12 +124,60 @@ pub fn marker(item: &ItemStack) -> Option<Marker> {
 }
 
 pub fn item_id(item: &Item) -> String {
-    let material = item.material.to_ascii_lowercase();
-    if material.contains(':') {
-        material
-    } else {
-        format!("minecraft:{material}")
+    // Material.matchMaterial strips the vanilla prefix, collapses whitespace to
+    // underscores, and ignores punctuation before looking up the enum name.
+    // Keep explicit Horizon registry IDs for modded materials.
+    if let Some((namespace, _)) = item.material.split_once(':')
+        && !namespace.eq_ignore_ascii_case("minecraft")
+    {
+        return item.material.to_ascii_lowercase();
     }
+    let material = item
+        .material
+        .split_once(':')
+        .map_or(item.material.as_str(), |(_, path)| path);
+    let mut id = String::from("minecraft:");
+    let mut whitespace = false;
+    for ch in material.to_uppercase().chars() {
+        if ch.is_ascii_whitespace() {
+            if !whitespace {
+                id.push('_');
+            }
+        } else if ch.is_ascii_alphanumeric() || ch == '_' {
+            id.push(ch.to_ascii_lowercase());
+        }
+        whitespace = ch.is_ascii_whitespace();
+    }
+    id
+}
+
+fn material_key(host: &dyn ServerHost, item: &Item, broken: bool) -> Result<ItemKey, String> {
+    let id = item_id(item);
+    let item_key = Identifier::parse(&id)
+        .ok()
+        .filter(|id| {
+            id.namespace() != "minecraft" || !matches!(id.path(), "air" | "cave_air" | "void_air")
+        })
+        .and_then(|id| host.item_key(&id))
+        .ok_or("请使用 26.2 材质名称，不能使用旧数字 ID")?;
+    if !broken
+        && !host.block_state_id(&id).is_some_and(|state| {
+            let states = host.block_states();
+            states.blocks_motion(state) == Some(true) && states.is_fallable(state) == Some(false)
+        })
+    {
+        return Err("核心必须是不受重力影响的方块".into());
+    }
+    Ok(item_key)
+}
+
+pub fn validate(host: &dyn ServerHost, config: &Config) -> Result<(), String> {
+    for (id, core) in &config.cores {
+        material_key(host, &core.item, false).map_err(|error| format!("核心 {id}：{error}"))?;
+        material_key(host, &core.drop_item(), true)
+            .map_err(|error| format!("核心 {id} 的掉落物：{error}"))?;
+    }
+    Ok(())
 }
 
 pub fn build(
@@ -136,10 +187,7 @@ pub fn build(
     count: u32,
     broken: bool,
 ) -> Result<ItemStack, String> {
-    let item_key = Identifier::parse(&item_id(item))
-        .ok()
-        .and_then(|key| host.item_key(&key))
-        .ok_or_else(|| format!("无效核心材质：{}", item.material))?;
+    let item_key = material_key(host, item, broken)?;
     let mut stack = ItemStack::new(item_key, count).ok_or("无效核心物品数量")?;
     let marker = if broken { BROKEN } else { CORE };
     let data = Compound::from([(
@@ -155,7 +203,7 @@ pub fn build(
         && !item
             .lore
             .iter()
-            .any(|line| line.contains("修补后可继续使用"))
+            .any(|line| plain_color(line).contains("修补后可继续使用"))
     {
         lore.push(text("&7修补后可继续使用"));
     }
@@ -163,7 +211,17 @@ pub fn build(
         components.insert("minecraft:lore".into(), Tag::List(lore));
     }
     if item.shiny {
-        components.insert("minecraft:enchantment_glint_override".into(), Tag::Byte(1));
+        components.insert(
+            "minecraft:enchantments".into(),
+            Tag::compound([("minecraft:unbreaking", Tag::Int(1))]),
+        );
+        components.insert(
+            "minecraft:tooltip_display".into(),
+            Tag::compound([(
+                "hidden_components",
+                Tag::List(vec![Tag::String("minecraft:enchantments".into())]),
+            )]),
+        );
     }
     stack
         .set_components(components)
@@ -288,59 +346,65 @@ impl TextFormat {
     }
 }
 
-pub struct CorePlacement(pub Arc<Mutex<Service>>);
-
-#[mod_api::horizon_part]
-impl ItemPart for CorePlacement {
-    fn on_block_placed_by(&self, host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
-        let Some(player) = event.placer else { return };
-        let Some(Marker::Core(core_id)) = marker(event.stack) else {
+pub fn placed(plugin: &Mod, host: &mut dyn ServerHost, event: &BlockItemPlacedEvent<'_>) {
+    let Some(player) = event.placer else { return };
+    let Some(Marker::Core(core_id)) = marker(event.stack) else {
+        return;
+    };
+    let key = Uuid::from_u128(player.uuid());
+    let result = {
+        let mut service = plugin.service();
+        let world = service.world(event.dimension).to_owned();
+        let std::collections::hash_map::Entry::Occupied(entry) =
+            service.pending_placements.entry(key)
+        else {
             return;
         };
-        let key = Uuid::from_u128(player.uuid());
-        let result = {
-            let mut service = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
-            let Some(area) = service.pending_placements.remove(&key) else {
-                return;
-            };
-            if area.volumes[0].core_pos != event.pos || area.volumes[0].core != core_id {
-                return;
+        let pending = entry.get();
+        if pending.world != world
+            || pending.volumes[0].core_pos != event.pos
+            || pending.volumes[0].core != core_id
+        {
+            return;
+        }
+        let area = entry.remove();
+        let id = area.id;
+        service
+            .change(|index, _| index.add(area))
+            .map(|_| service.occupation(key, id))
+    };
+    match result {
+        Ok(owner) => {
+            tell(host, player, "领地已创建，右键核心进行管理");
+            if let Some(owner) = owner {
+                presentation::occupation(host, player, &owner);
             }
-            let id = area.id;
-            service
-                .change(|index, _| index.add(area))
-                .map(|_| service.occupation(key, id))
-        };
-        match result {
-            Ok(owner) => {
-                tell(host, player, "领地已创建，右键核心进行管理");
-                if let Some(owner) = owner {
-                    presentation::occupation(host, player, &owner);
+        }
+        Err(error) => {
+            // The game has placed the block but has not consumed the stack yet.
+            // Returning the item is only safe after the changed block was removed.
+            if let Some(level) = player.level(host)
+                && level.remove_block(host, event.pos, false)
+                && let Some(mut refund) = ItemStack::new(event.stack.item(), 1)
+                && refund
+                    .set_components(
+                        event
+                            .stack
+                            .components()
+                            .map(|parts| parts.as_nbt().clone())
+                            .unwrap_or_default(),
+                    )
+                    .is_ok()
+            {
+                let [x, y, z] = event.pos.map(|coord| f64::from(coord) + 0.5);
+                if !player.is_creative(host).unwrap_or(false) {
+                    let _ = level.spawn_item(host, x, y, z, refund, 10);
                 }
             }
-            Err(error) => {
-                // The game has placed the block but has not consumed the stack yet.
-                // Returning the item is only safe after the changed block was removed.
-                if let Some(level) = player.level(host)
-                    && level.remove_block(host, event.pos, false)
-                    && let Some(mut refund) = ItemStack::new(event.stack.item(), 1)
-                    && refund
-                        .set_components(
-                            event
-                                .stack
-                                .components()
-                                .map(|parts| parts.as_nbt().clone())
-                                .unwrap_or_default(),
-                        )
-                        .is_ok()
-                {
-                    let [x, y, z] = event.pos.map(|coord| f64::from(coord) + 0.5);
-                    if !player.is_creative(host).unwrap_or(false) {
-                        let _ = level.spawn_item(host, x, y, z, refund, 10);
-                    }
-                }
-                let _ = player.tell(host, message(format!("无法保存领地：{error}")));
-            }
+            let _ = player.tell(host, message(format!("无法保存领地：{error}")));
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
