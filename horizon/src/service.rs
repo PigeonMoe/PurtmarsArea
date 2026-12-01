@@ -3,7 +3,7 @@ use crate::{
     store::{Config, KnownPlayers, Settings, Store},
 };
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -54,7 +54,7 @@ pub struct Service {
     pub ticks: u64,
     pub transit_entities: HashMap<u128, u64>,
     pub pending_notices: Vec<(Uuid, String)>,
-    pub denied_shots: HashSet<crate::combat::Shot>,
+    pub denied_shots: HashMap<crate::combat::Shot, Option<(Uuid, Flag)>>,
     notices: HashMap<Uuid, Instant>,
     occupations: HashMap<Uuid, (Uuid, Instant)>,
 }

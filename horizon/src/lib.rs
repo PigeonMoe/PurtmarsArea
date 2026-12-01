@@ -933,20 +933,6 @@ impl Hooks for Mod {
         self.protect_natural(host.dimension(), event.pos, Flag::Explosion)
     }
 
-    fn crop_grow_pre(
-        &self,
-        _: &mut dyn mod_api::LevelRandomHost,
-        event: &mut mod_api::CropGrowPreEvent<'_>,
-    ) {
-        if self
-            .service()
-            .core(dimension_name(&event.dimension), point(event.pos))
-            .is_some()
-        {
-            *event.result = TriState::False;
-        }
-    }
-
     fn block_physics_pre(
         &self,
         _: &dyn LevelHost,
@@ -1223,6 +1209,14 @@ impl Hooks for Mod {
         host: &mut dyn ServerHost,
         event: &mut mod_api::ProjectileImpactEvent<'_>,
     ) -> Flow {
+        // Ordinary arrows and tridents reach the same damage callbacks as
+        // melee, including VehicleDamageEvent. Only the End fight's custom
+        // hurt paths still need the matching invulnerability check.
+        let living = match event.entity_kind {
+            "minecraft:ender_dragon" => true,
+            "minecraft:end_crystal" => false,
+            _ => return Flow::Continue,
+        };
         let Some(target_id) = event.entity else {
             return Flow::Continue;
         };
@@ -1231,40 +1225,21 @@ impl Hooks for Mod {
         else {
             return Flow::Continue;
         };
-        let Some(target) = host.entity(target_id) else {
+        let Some(pos) = host.entity(target_id).and_then(|entity| entity.block_position(host)) else {
             return Flow::Continue;
         };
-        let Some(position) = target.position(host) else {
-            return Flow::Continue;
-        };
-        let owner = (event.owner != 0)
-            .then(|| player_entity(host, event.owner))
-            .flatten();
-        let living = host.living(target).is_some();
+        let owner = player_entity(host, event.owner).and_then(|player| actor(host, player));
+        let flag = combat::target_flag(event.entity_kind, living);
         let mut service = self.service();
         if service.store.is_none() {
             return Flow::Continue;
         }
-        let denied = if event.entity_kind == "minecraft:player" {
-            owner.is_some_and(|player| {
-                let source = player.dimension(host).map(|dim| dim.to_string());
-                combat::denies_pvp(
-                    &service,
-                    source.as_deref().zip(player.entity().block_position(host)),
-                    event.dimension,
-                    position,
-                )
-            })
-        } else {
-            let flag = combat::target_flag(event.entity_kind, living);
-            let target = block_position(position);
-            match owner.and_then(|player| actor(host, player)) {
-                Some(owner) => !service.allowed(&owner, event.dimension, target, flag),
-                None => !living && !service.natural(event.dimension, target, flag),
-            }
+        let denied = match &owner {
+            Some(owner) => !service.allowed(owner, event.dimension, pos, flag),
+            None => !living && !service.natural(event.dimension, pos, flag),
         };
         if denied {
-            service.denied_shots.insert(shot);
+            service.denied_shots.insert(shot, owner.map(|owner| (owner.uuid, flag)));
         } else {
             service.denied_shots.remove(&shot);
         }
@@ -1280,7 +1255,13 @@ impl Hooks for Mod {
             && !event.invulnerable
             && let Some(shot) = combat::Shot::at_damage(event.entity, event.source)
         {
-            event.invulnerable = self.service().denied_shots.contains(&shot);
+            let mut service = self.service();
+            if let Some(notice) = service.denied_shots.get_mut(&shot) {
+                event.invulnerable = true;
+                if let Some((uuid, flag)) = notice.take() {
+                    service.queue_denial(uuid, flag);
+                }
+            }
         }
     }
 

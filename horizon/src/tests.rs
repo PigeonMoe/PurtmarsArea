@@ -346,11 +346,11 @@ fn projectile_veto_matches_only_the_original_damage_attempt() {
 
     let mut service = Service::default();
     let shot = Shot::at_impact("minecraft:spectral_arrow", 21, 11, 12).unwrap();
-    service.denied_shots.insert(shot);
+    service.denied_shots.insert(shot, None);
     let another = Shot::at_impact("minecraft:trident", 31, 11, 12).unwrap();
-    service.denied_shots.insert(another);
+    service.denied_shots.insert(another, None);
     let other_shooter = Shot::at_impact("minecraft:arrow", 41, 13, 12).unwrap();
-    service.denied_shots.insert(other_shooter);
+    service.denied_shots.insert(other_shooter, None);
     let impact = HurtSource {
         damage_type: "minecraft:arrow",
         causing: 11,
@@ -358,7 +358,7 @@ fn projectile_veto_matches_only_the_original_damage_attempt() {
         position: None,
     };
     let denied = |target, source| {
-        Shot::at_damage(target, &source).is_some_and(|hit| service.denied_shots.contains(&hit))
+        Shot::at_damage(target, &source).is_some_and(|hit| service.denied_shots.contains_key(&hit))
     };
     assert!(denied(12, impact));
     assert!(denied(
@@ -426,6 +426,63 @@ fn projectile_veto_matches_only_the_original_damage_attempt() {
         target_flag("minecraft:ender_dragon", true),
         Flag::DamageAnimals
     );
+}
+
+#[test]
+fn end_fight_projectile_denial_is_reported_once_when_the_hit_reaches_damage() {
+    use crate::combat::Shot;
+    use mod_api::{EntityInvulnerabilityCheckEvent, Hooks, LevelSide, entity::health::HurtSource};
+    struct Level;
+    impl mod_api::LevelHost for Level {}
+
+    let plugin = crate::Mod::default();
+    let shot = Shot::at_impact("minecraft:arrow", 21, 11, 12).unwrap();
+    plugin.service().denied_shots.insert(shot, Some((GUEST, Flag::Build)));
+    let source = HurtSource { damage_type: "minecraft:arrow", causing: 11, direct: 21, position: None };
+    let check = |entity, invulnerable| {
+        let mut event = EntityInvulnerabilityCheckEvent {
+            entity, kind: "minecraft:end_crystal", source: &source,
+            original_invulnerability: invulnerable, invulnerable,
+        };
+        plugin.entity_invulnerability_check(LevelSide::Server(&Level), &mut event);
+        event.invulnerable
+    };
+    assert!(check(12, true));
+    assert!(!check(13, false));
+    assert!(plugin.service().denials.is_empty());
+    assert!(check(12, false));
+    assert!(check(12, false));
+    let service = plugin.service();
+    assert_eq!(service.denials[&Flag::Build], 1);
+    assert_eq!(service.pending_notices, [(GUEST, "此处不允许：建筑与水桶".to_owned())]);
+}
+
+#[test]
+fn ordinary_crop_maturation_and_protected_spread_have_distinct_events() {
+    use mod_api::{BlockPos, HookId, LevelDimension, ModEntry};
+    struct Level;
+    impl mod_api::LevelHost for Level {}
+
+    mod_api::__private::initialize().unwrap();
+    let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = crate::Mod::default();
+    let core = [0, 64, 0];
+    {
+        let mut service = plugin.service();
+        service.start(dir.path().into());
+        service.index.add(area(1, core, 8)).unwrap();
+    }
+    let pos = BlockPos { x: 0, y: 64, z: 0 };
+    let mods = [ModEntry::new("purtmarsarea", Box::new(plugin))].into();
+    mod_api::testing::with_dispatch(mods, || {
+        assert!(!mod_api::__private::listened(HookId::CropGrowPre));
+        let mut cancel = false;
+        mod_api::dispatch_block_spread(
+            &Level, LevelDimension::Overworld, "growth", BlockPos { y: 63, ..pos }, pos, &mut cancel,
+        );
+        assert!(cancel);
+    });
 }
 
 #[test]
