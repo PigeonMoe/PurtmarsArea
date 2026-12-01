@@ -100,6 +100,9 @@ impl Hooks for Mod {
     }
 
     fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent) {
+        if matches!(event.phase, mod_api::ServerTickPhase::ServerTickStart { .. }) {
+            menu::run_clicks(self, host);
+        }
         if matches!(event.phase, mod_api::ServerTickPhase::ServerTickEnd { .. }) {
             let notices = {
                 let mut service = self.service();
@@ -200,8 +203,8 @@ impl Hooks for Mod {
         Flow::Cancel
     }
 
-    fn menu_clicked(&self, host: &mut dyn ServerHost, event: &mut mod_api::MenuClickedEvent) {
-        menu::click(self, host, event);
+    fn menu_clicked(&self, _: &mut dyn ServerHost, event: &mut mod_api::MenuClickedEvent) {
+        menu::queue_click(&mut self.service(), event);
     }
 
     fn menu_closed(&self, _: &mut dyn ServerHost, event: &mut mod_api::MenuClosedEvent) {

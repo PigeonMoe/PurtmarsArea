@@ -50,6 +50,7 @@ pub struct Service {
     pub pending_placements: HashMap<Uuid, Area>,
     pub slimefun_loaded: bool,
     pub menus: HashMap<Uuid, crate::menu::Menu>,
+    pub menu_clicks: Vec<crate::menu::PendingClick>,
     pub member_inputs: HashMap<Uuid, crate::menu::MemberInput>,
     pub ticks: u64,
     pub transit_entities: HashMap<u128, u64>,
@@ -108,6 +109,7 @@ impl Service {
         self.member_inputs.clear();
         self.occupations.clear();
         self.menus.clear();
+        self.menu_clicks.clear();
         let store = self.store.as_ref().ok_or("领地插件尚未加载")?;
         match store
             .config()

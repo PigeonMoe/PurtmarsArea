@@ -447,25 +447,77 @@ pub fn open(
     Ok(())
 }
 
-pub fn click(modification: &Mod, host: &mut dyn ServerHost, event: &MenuClickedEvent) {
-    if !matches!(event.mode, 0 | 1) || !matches!(event.button, 0 | 1) {
-        return;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Click {
+    Left,
+    Right,
+    ShiftLeft,
+    ShiftRight,
+    DoubleLeft,
+    Other,
+}
+
+impl Click {
+    fn from_packet(mode: i32, button: i32) -> Option<Self> {
+        match (mode, button) {
+            (0, 0) => Some(Self::Left),
+            (0, 1) => Some(Self::Right),
+            (1, 0) => Some(Self::ShiftLeft),
+            (1, 1) => Some(Self::ShiftRight),
+            (6, 0) => Some(Self::DoubleLeft),
+            (2, 0..=8 | 40) | (3, 2) | (4, 0 | 1) => Some(Self::Other),
+            _ => None,
+        }
     }
-    let uuid = Uuid::from_u128(event.uuid);
-    let action = modification
-        .service()
-        .menus
-        .get(&uuid)
-        .filter(|menu| menu.window == event.window)
-        .and_then(|menu| menu.actions.get(&event.slot))
-        .cloned();
-    let Some((action, player)) = action.zip(host.player(event.uuid)) else {
-        return;
-    };
-    let result = perform(modification, host, player, event, action);
-    if let Err(error) = result {
-        host.close_menu(event.uuid);
-        tell(host, player, error);
+
+    fn left(self) -> bool {
+        matches!(self, Self::Left | Self::ShiftLeft | Self::DoubleLeft)
+    }
+
+    fn right(self) -> bool {
+        matches!(self, Self::Right | Self::ShiftRight)
+    }
+}
+
+pub struct PendingClick {
+    player: Uuid,
+    window: i32,
+    slot: i32,
+    click: Click,
+}
+
+impl PendingClick {
+    fn action<'a>(&self, service: &'a Service) -> Option<&'a Action> {
+        let menu = service.menus.get(&self.player)?;
+        (menu.window == self.window).then(|| menu.actions.get(&self.slot)).flatten()
+    }
+}
+
+pub fn queue_click(service: &mut Service, event: &MenuClickedEvent) {
+    if let Some(click) = Click::from_packet(event.mode, event.button) {
+        let request = PendingClick {
+            player: Uuid::from_u128(event.uuid),
+            window: event.window,
+            slot: event.slot,
+            click,
+        };
+        if request.action(service).is_some() {
+            service.menu_clicks.push(request);
+        }
+    }
+}
+
+pub fn run_clicks(modification: &Mod, host: &mut dyn ServerHost) {
+    let clicks = std::mem::take(&mut modification.service().menu_clicks);
+    for request in clicks {
+        // Bukkit checks the original inventory again when the next tick runs.
+        let action = request.action(&modification.service()).cloned();
+        if let Some((action, player)) = action.zip(host.player(request.player.as_u128()))
+            && let Err(error) = perform(modification, host, player, request.click, action)
+        {
+            host.close_menu(request.player.as_u128());
+            tell(host, player, error);
+        }
     }
 }
 
@@ -473,26 +525,28 @@ fn perform(
     modification: &Mod,
     host: &mut dyn ServerHost,
     player: PlayerRef,
-    event: &MenuClickedEvent,
+    click: Click,
     action: Action,
 ) -> Result<(), String> {
     let actor = actor(host, player).ok_or("无法读取玩家身份")?;
     let next = match action {
         Action::Close => {
-            host.close_menu(event.uuid);
+            host.close_menu(player.uuid());
             return Ok(());
         }
         Action::Open(page) => page,
-        Action::Travel(_) if event.button != 0 || event.mode != 0 => return Ok(()),
+        Action::Travel(_) if click != Click::Left => return Ok(()),
         Action::Travel(area) => {
             return modification.travel.start(modification, host, player, &actor, area);
         }
-        Action::Home(id) if event.button == 0 => Page::Rules {
+        Action::Home(id) if click.left() => Page::Rules {
             area: id,
             member: None,
             page: 0,
         },
-        Action::Home(id) => Page::Members(id, 0),
+        Action::Home(id) if click.right() => Page::Members(id, 0),
+        Action::Home(_) => return Ok(()),
+        Action::Rule { .. } if !click.left() && !click.right() => return Ok(()),
         Action::Rule {
             area,
             member,
@@ -512,7 +566,7 @@ fn perform(
                 } else {
                     &mut area.flags
                 };
-                if event.button == 1 {
+                if click.right() {
                     if member.is_some() {
                         values.remove(&flag);
                     } else {
@@ -529,7 +583,7 @@ fn perform(
             begin_member_input(modification, host, player, id)?;
             return Ok(());
         }
-        Action::Remove(_, _) if event.mode != 1 => return Ok(()),
+        Action::Remove(_, _) if !matches!(click, Click::ShiftLeft | Click::ShiftRight) => return Ok(()),
         Action::Remove(id, key) => {
             modification.service().change(|index, config| {
                 let area = manager_area(index, id, &actor, &config.settings)?;
@@ -538,7 +592,7 @@ fn perform(
             })?;
             Page::Members(id, 0)
         }
-        Action::Expand(_) if event.button != 0 || event.mode != 0 => return Ok(()),
+        Action::Expand(_) if click != Click::Left => return Ok(()),
         Action::Expand(selection) => {
             let result = expansion_context(host, player).and_then(|(dimension, height)| {
                 apply_expansion(modification, host, &actor, (&dimension, height), selection)
@@ -546,13 +600,13 @@ fn perform(
             tell(host, player, result.unwrap_or_else(|error| error));
             Page::Expansion(selection.area, selection.core)
         }
-        Action::Survey(_) if event.button != 0 || event.mode != 0 => return Ok(()),
+        Action::Survey(_) if click != Click::Left => return Ok(()),
         Action::Survey(selection) => {
             let (dimension, height) = expansion_context(host, player)?;
             let target = modification
                 .service()
                 .preview_expansion(&actor, &dimension, height, selection)?;
-            host.close_menu(event.uuid);
+            host.close_menu(player.uuid());
             let shown = presentation::draw_expansion_preview(modification, host, player, &target);
             tell(
                 host,
@@ -828,6 +882,33 @@ fn icon(host: &dyn ServerHost, material: &str, name: &str, lore: &[&str]) -> Opt
 mod tests {
     use super::*;
     use mod_api::{prelude::ItemsHost, testing::FakeHost};
+
+    #[test]
+    fn menu_clicks_preserve_paper_button_types_and_recheck_the_window() {
+        for (mode, button, click) in [
+            (0, 0, Click::Left), (0, 1, Click::Right), (1, 0, Click::ShiftLeft),
+            (1, 1, Click::ShiftRight), (6, 0, Click::DoubleLeft), (2, 8, Click::Other),
+            (2, 40, Click::Other), (3, 2, Click::Other), (4, 0, Click::Other),
+            (4, 1, Click::Other),
+        ] {
+            assert_eq!(Click::from_packet(mode, button), Some(click));
+        }
+        assert!(Click::DoubleLeft.left() && Click::ShiftRight.right());
+        assert!(!Click::Other.left() && !Click::Other.right());
+        for (mode, button) in [(5, 0), (2, 9), (6, 1)] {
+            assert_eq!(Click::from_packet(mode, button), None);
+        }
+        let player = Uuid::from_u128(17);
+        let mut service = Service::default();
+        let make_menu = |window| Menu { window, actions: [(4, Action::Close)].into() };
+        let request = PendingClick { player, window: 3, slot: 4, click: Click::Other };
+        service.menus.insert(player, make_menu(3));
+        assert!(matches!(request.action(&service), Some(Action::Close)));
+        service.menus.insert(player, make_menu(4));
+        assert!(request.action(&service).is_none());
+        service.menus.remove(&player);
+        assert!(request.action(&service).is_none());
+    }
 
     #[test]
     fn ruler_preview_has_only_survey_actions_and_keeps_blocked_directions_inert() {
