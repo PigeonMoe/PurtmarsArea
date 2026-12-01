@@ -18,6 +18,66 @@ fn area(id: u128, pos: [i32; 3], edge: i32) -> Area {
 }
 
 #[test]
+fn paper_admin_diagnostics_show_localized_counters_and_recent_explosions() {
+    use mod_api::{
+        CommandInvocation, CommandSource, DimensionKey, PermissionLevel, RunModCommandEvent,
+        testing::FakeHost,
+    };
+
+    let plugin = crate::Mod::default();
+    let mut host = FakeHost::new();
+    let source = CommandSource::Console {
+        permission: PermissionLevel::Owners,
+    };
+    let mut run = |subcommand: &str| {
+        let command = CommandInvocation::new(
+            vec!["pa".into(), subcommand.into()],
+            Vec::new(),
+            DimensionKey::OVERWORLD,
+            [0.0; 3],
+        );
+        let event = RunModCommandEvent {
+            source: &source,
+            command: &command,
+            cancelled: false,
+        };
+        crate::commands::run(&plugin, &mut host, &event).unwrap()
+    };
+    assert_eq!(run("mirror"), ["保护拦截计数（本次启动）："]);
+    assert_eq!(
+        run("explosions"),
+        [
+            "最近 10 次爆炸（本次启动，新到旧）：",
+            "尚未收到爆炸方块事件"
+        ]
+    );
+
+    {
+        let mut service = plugin.service();
+        for flag in [Flag::Fire, Flag::Build, Flag::Build] {
+            service.denial(GUEST, flag);
+        }
+        for x in 0..12 {
+            service.explosion("minecraft:overworld", [f64::from(x), 64.0, 0.0], &[]);
+        }
+    }
+    assert_eq!(
+        run("mirror"),
+        [
+            "保护拦截计数（本次启动）：",
+            "建筑与水桶: 2",
+            "火焰蔓延与燃烧: 1"
+        ]
+    );
+    let explosions = run("explosions");
+    assert_eq!(explosions[0], "最近 10 次爆炸（本次启动，新到旧）：");
+    assert_eq!(explosions.len(), 11);
+    for (row, x) in explosions[1..].iter().zip((2..12).rev()) {
+        assert!(row.contains(&format!("minecraft:overworld {x}.00,64.00,0.00")));
+    }
+}
+
+#[test]
 fn armor_stand_equipment_checks_the_stands_latest_position_and_container_permission() {
     use mod_api::{
         Backend, BackendMut, BackendMutRef, BackendRef, EntityRef, Host, Identifier, ModEntry,

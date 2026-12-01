@@ -233,22 +233,23 @@ pub fn run(
                 })
         ),
         "mirror" => {
-            return Ok(if service.denials.is_empty() {
-                vec!["本次启动尚无拦截记录".into()]
-            } else {
+            let mut lines = vec!["保护拦截计数（本次启动）：".into()];
+            lines.extend(
                 service
                     .denials
                     .iter()
-                    .map(|(flag, count)| format!("{} {count}", flag.key()))
-                    .collect()
-            });
+                    .map(|(flag, count)| format!("{}: {count}", flag.title())),
+            );
+            return Ok(lines);
         }
         "explosions" => {
-            return Ok(if service.explosions.is_empty() {
-                vec!["本次启动尚无爆炸记录".into()]
+            let mut lines = vec!["最近 10 次爆炸（本次启动，新到旧）：".into()];
+            if service.explosions.is_empty() {
+                lines.push("尚未收到爆炸方块事件".into());
             } else {
-                service.explosions.iter().cloned().collect()
-            });
+                lines.extend(service.explosions.iter().cloned());
+            }
+            return Ok(lines);
         }
         "save" => {
             service.save()?;
