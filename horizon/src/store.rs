@@ -475,7 +475,7 @@ impl Store {
             .collect::<io::Result<Vec<_>>>()
             .map_err(|e| e.to_string())?;
         paths.sort();
-        let mut imported = 0;
+        let mut legacy = Vec::new();
         for path in paths
             .iter()
             .filter(|p| p.extension().is_some_and(|ext| ext == "yml"))
@@ -488,10 +488,8 @@ impl Store {
                 decode(&fs::read_to_string(path).map_err(|e| e.to_string())?)?;
             for (location, record) in records {
                 let id = legacy_id(world, &location);
-                if index.areas.contains_key(&id) {
-                    continue;
-                }
                 let pos = location
+                    .trim_end_matches(',')
                     .split(',')
                     .map(str::parse::<i32>)
                     .collect::<Result<Vec<_>, _>>()
@@ -504,18 +502,25 @@ impl Store {
                 let volume = Volume::legacy(pos, record.size.array(), record.index.to_string())?;
                 let mut area = Area::new(id, world.into(), None, record.owner, vec![volume]);
                 area.flags = record.flags;
-                for &flag in Flag::ALL {
-                    area.flags
-                        .entry(flag)
-                        .or_insert_with(|| settings.default_for(flag));
-                }
                 for (name, flags) in record.members {
                     area.members
-                        .insert(name.to_ascii_lowercase(), Member { name, flags });
+                        .insert(name.to_lowercase(), Member { name, flags });
                 }
-                index.add(area)?;
-                imported += 1;
+                legacy.push(area);
             }
+        }
+        let mut imported = 0;
+        for mut area in legacy {
+            if index.areas.contains_key(&area.id) {
+                continue;
+            }
+            for &flag in Flag::ALL {
+                area.flags
+                    .entry(flag)
+                    .or_insert_with(|| settings.default_for(flag));
+            }
+            index.add(area)?;
+            imported += 1;
         }
         Ok(imported)
     }

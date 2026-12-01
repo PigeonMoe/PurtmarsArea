@@ -1453,6 +1453,46 @@ fn legacy_import_is_deterministic_and_rejects_partial_import() {
 }
 
 #[test]
+fn reimport_validates_existing_records_before_merging_new_areas() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("legacy-save");
+    fs::create_dir(&legacy).unwrap();
+    let file = legacy.join("world.yml");
+    let original = "50,64,0: {owner: Owner, size: {x: 8, y: 8, z: 8}}";
+    let additional = "0,64,0: {owner: Guest, size: {x: 4, y: 4, z: 4}}";
+    fs::write(&file, original).unwrap();
+    let mut service = Service::default();
+    service.start(dir.path().into());
+    assert_eq!(service.import_legacy(&[]).unwrap(), 1);
+    let saved = fs::read(dir.path().join("areas.yml")).unwrap();
+    for invalid in [
+        original.replace("x: 8", "x: 129"),
+        original.replace("Owner", "'  '"),
+    ] {
+        let input = format!("{additional}\n{invalid}\n");
+        fs::write(&file, &input).unwrap();
+        assert!(service.import_legacy(&[]).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), input);
+        assert_eq!(fs::read(dir.path().join("areas.yml")).unwrap(), saved);
+        assert!(service.index.at("world", [0, 64, 0]).is_none());
+    }
+    fs::write(
+        &file,
+        format!("{additional}\n{}", original.replace("Owner", "Changed")),
+    )
+    .unwrap();
+    assert_eq!(service.import_legacy(&[]).unwrap(), 1);
+    assert_eq!(
+        service.index.at("world", [50, 64, 0]).unwrap().owner_name,
+        "Owner"
+    );
+    assert_eq!(
+        service.index.at("world", [0, 64, 0]).unwrap().owner_name,
+        "Guest"
+    );
+}
+
+#[test]
 fn permission_nodes_separate_admin_bypass_and_world_placement() {
     let dir = tempfile::tempdir().unwrap();
     let mut service = Service::default();
