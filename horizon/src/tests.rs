@@ -100,48 +100,58 @@ fn paper_admin_diagnostics_show_localized_counters_and_recent_explosions() {
     }
 }
 
-#[test]
-fn armor_stand_equipment_checks_the_stands_latest_position_and_container_permission() {
+mod entity_interaction_host {
     use mod_api::{
-        Backend, BackendMut, BackendMutRef, BackendRef, EntityRef, Host, Identifier, ModEntry,
-        PlayerRef, ServerHost, Text, TextFormError,
+        Backend, BackendMut, BackendMutRef, BackendRef, EntityRef, Host, Identifier, LivingRef,
+        PlayerRef, Players, ServerHost, Text, TextFormError,
         prelude::{
-            EntitiesBackend, EntitiesHost, PlayersBackend, PlayersBackendMut, PlayersClientBackend,
-            PlayersHost,
+            ConfigHost, EntitiesBackend, EntitiesHost, LivingHost, PlayersBackend,
+            PlayersBackendMut, PlayersClientBackend, PlayersHost, ServicesServerHost,
         },
         testing::FakeHost,
     };
 
-    const STAND: u32 = 31;
-    struct StandHost {
-        fake: FakeHost,
-        position: [f64; 3],
+    pub(super) const STAND: u32 = 31;
+    pub(super) const PIG: u32 = 32;
+    pub(super) struct TestHost {
+        pub(super) fake: FakeHost,
+        pub(super) position: [f64; 3],
     }
 
-    impl Host for StandHost {
+    impl Host for TestHost {
         fn backend(&self) -> Option<BackendRef<'_>> {
             Some(mod_api::__private::parts_installation::backend_ref(self))
         }
     }
-    impl EntitiesHost for StandHost {
+    impl EntitiesHost for TestHost {
         fn entity(&self, id: u32) -> Option<EntityRef> {
             self.fake.entity(id)
         }
     }
-    impl PlayersHost for StandHost {
+    impl PlayersHost for TestHost {
         fn player(&self, uuid: u128) -> Option<PlayerRef> {
             self.fake.player(uuid)
         }
     }
-    mod_api::impl_host_areas!(StandHost, except(entities, players));
+    impl LivingHost for TestHost {
+        fn living(&self, entity: EntityRef) -> Option<LivingRef> {
+            matches!(entity.id(), STAND | PIG).then(|| LivingRef::new(entity))
+        }
+    }
+    impl ConfigHost for TestHost {
+        fn dimension(&self) -> &'static str {
+            "minecraft:overworld"
+        }
+    }
+    mod_api::impl_host_areas!(TestHost, except(config, entities, living, players));
 
-    impl Backend for StandHost {}
-    impl EntitiesBackend for StandHost {
+    impl Backend for TestHost {}
+    impl EntitiesBackend for TestHost {
         fn entity_block_position(&self, entity: EntityRef) -> Option<[i32; 3]> {
             (entity.id() == STAND).then(|| crate::block_position(self.position))
         }
     }
-    impl PlayersBackend for StandHost {
+    impl PlayersBackend for TestHost {
         fn player_name(&self, player: PlayerRef) -> Option<String> {
             self.fake.player_name(player)
         }
@@ -152,22 +162,35 @@ fn armor_stand_equipment_checks_the_stands_latest_position_and_container_permiss
             Some(0)
         }
     }
-    impl PlayersClientBackend for StandHost {}
-    mod_api::impl_backend_areas!(StandHost, except(entities, players));
+    impl PlayersClientBackend for TestHost {}
+    mod_api::impl_backend_areas!(TestHost, except(entities, players));
 
-    impl ServerHost for StandHost {
+    impl ServerHost for TestHost {
         fn backend_mut(&mut self) -> Option<BackendMutRef<'_>> {
-            Some(mod_api::__private::parts_installation::backend_mut_ref(self))
+            Some(mod_api::__private::parts_installation::backend_mut_ref(
+                self,
+            ))
         }
     }
-    mod_api::impl_server_host_areas!(StandHost);
-    impl BackendMut for StandHost {}
-    impl PlayersBackendMut for StandHost {
+    impl ServicesServerHost for TestHost {
+        fn players(&self) -> &dyn Players {
+            &self.fake.players
+        }
+    }
+    mod_api::impl_server_host_areas!(TestHost, except(services));
+    impl BackendMut for TestHost {}
+    impl PlayersBackendMut for TestHost {
         fn player_tell(&mut self, _: PlayerRef, _: Text) -> Result<bool, TextFormError> {
             Ok(true)
         }
     }
-    mod_api::impl_backend_mut_areas!(StandHost, except(players));
+    mod_api::impl_backend_mut_areas!(TestHost, except(players));
+}
+
+#[test]
+fn armor_stand_equipment_checks_the_stands_latest_position_and_container_permission() {
+    use entity_interaction_host::{STAND, TestHost};
+    use mod_api::{ModEntry, testing::FakeHost};
 
     mod_api::__private::initialize().unwrap();
     let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
@@ -181,14 +204,14 @@ fn armor_stand_equipment_checks_the_stands_latest_position_and_container_permiss
         claim.flags.insert(Flag::Container, false);
         service.index.add(claim).unwrap();
     }
-    let mut host = StandHost {
+    let mut host = TestHost {
         fake: FakeHost::new(),
         position: [5.0, 64.0, 0.0],
     };
     host.fake.join(OWNER.as_u128(), 11).name = "Owner".into();
     host.fake.join(GUEST.as_u128(), 12).name = "Guest".into();
     host.fake.level.entity(STAND, "minecraft:armor_stand");
-    let swap = |host: &mut StandHost, actor: Uuid, stand: u32| {
+    let swap = |host: &mut TestHost, actor: Uuid, stand: u32| {
         let mut cancel = false;
         mod_api::dispatch_armor_stand_manipulate(
             host,
@@ -426,6 +449,41 @@ fn projectile_veto_matches_only_the_original_damage_attempt() {
         target_flag("minecraft:ender_dragon", true),
         Flag::DamageAnimals
     );
+}
+
+#[test]
+fn mob_swings_reach_damage_without_reporting_a_denial_at_click_time() {
+    use entity_interaction_host::{PIG, TestHost};
+    use mod_api::{ModEntry, testing::FakeHost};
+
+    mod_api::__private::initialize().unwrap();
+    let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = crate::Mod::default();
+    {
+        let mut service = plugin.service();
+        service.start(dir.path().into());
+        service.index.add(area(1, [0, 64, 0], 8)).unwrap();
+    }
+    let mut host = TestHost {
+        fake: FakeHost::new(),
+        position: [0.0, 64.0, 0.0],
+    };
+    host.fake.join(GUEST.as_u128(), 22).name = "Guest".into();
+    host.fake.players.acting = Some(GUEST.as_u128());
+    host.fake.level.entity(PIG, "minecraft:pig");
+    host.fake.level.entity(24, "minecraft:item_frame");
+    let mods = [ModEntry::new("purtmarsarea", Box::new(plugin))].into();
+    mod_api::testing::with_dispatch(mods, || {
+        for (id, kind, denied) in [
+            (PIG as i32, "minecraft:pig", false),
+            (24, "minecraft:item_frame", true),
+        ] {
+            let mut canceled = false;
+            mod_api::dispatch_attack_entity(&mut host, id, kind, [0.0, 64.0, 0.0], &mut canceled);
+            assert_eq!(canceled, denied, "{kind}");
+        }
+    });
 }
 
 #[test]
