@@ -2,6 +2,7 @@ use crate::{
     model::{Area, AreaIndex, ExpansionDirection, Flag, Member, Point, Volume, player_name},
     store::{Config, KnownPlayers, Settings, Store},
 };
+use mod_api::{Hand, ItemStack};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     path::PathBuf,
@@ -35,6 +36,13 @@ impl Actor {
     }
 }
 
+struct LockedBlockClick {
+    dimension: String,
+    pos: Point,
+    hand: Hand,
+    stack: ItemStack,
+}
+
 #[derive(Default)]
 pub struct Service {
     pub store: Option<Store>,
@@ -47,6 +55,7 @@ pub struct Service {
     known_player_storage_ok: bool,
     pub clicked_cores: HashMap<Uuid, String>,
     ruler_block_clicks: HashMap<Uuid, (String, u64)>,
+    locked_block_clicks: HashMap<Uuid, LockedBlockClick>,
     pub pending_placements: HashMap<Uuid, Area>,
     pub slimefun_loaded: bool,
     pub menus: HashMap<Uuid, crate::menu::Menu>,
@@ -119,6 +128,7 @@ impl Service {
         validate: impl FnOnce(&Config) -> Result<(), String>,
     ) -> Result<(), String> {
         self.member_inputs.clear();
+        self.locked_block_clicks.clear();
         self.occupations.clear();
         self.menus.clear();
         self.menu_clicks.clear();
@@ -175,6 +185,61 @@ impl Service {
         self.ruler_block_clicks.remove(&player).is_some_and(|(world, at)| {
             world == dimension && now.saturating_sub(at) <= RULER_FALLTHROUGH_MILLIS
         })
+    }
+
+    pub fn deny_locked_block_click(
+        &mut self,
+        player: Uuid,
+        dimension: &str,
+        pos: Point,
+        hand: Hand,
+        stack: Option<&ItemStack>,
+    ) -> bool {
+        if self.error.is_none() {
+            return false;
+        }
+        if let Some(stack) = stack {
+            self.locked_block_clicks.insert(
+                player,
+                LockedBlockClick {
+                    dimension: dimension.into(),
+                    pos,
+                    hand,
+                    stack: stack.clone(),
+                },
+            );
+        } else {
+            self.locked_block_clicks.remove(&player);
+        }
+        self.queue_denial(player, Flag::Build);
+        true
+    }
+
+    pub fn deny_locked_item_click(
+        &mut self,
+        player: Uuid,
+        dimension: &str,
+        hand: Hand,
+        stack: &ItemStack,
+        aimed_block: impl FnOnce() -> Option<Point>,
+    ) -> bool {
+        if self.error.is_none() {
+            return false;
+        }
+        // Paper reuses a matching block event when the client follows it with
+        // use-item. A fresh air click still gets its own event and denial.
+        if self.locked_block_clicks.contains_key(&player)
+            && let Some(pos) = aimed_block()
+            && let Some(previous) = self.locked_block_clicks.remove(&player)
+            && previous.dimension == dimension
+            && previous.pos == pos
+            && previous.hand == hand
+            && previous.stack.is_stackable_with(stack)
+        {
+            return true;
+        }
+        self.queue_denial(player, Flag::Build);
+        true
     }
 
     pub fn allowed(&self, actor: &Actor, dimension: &str, pos: Point, flag: Flag) -> bool {
@@ -659,6 +724,7 @@ impl Service {
         self.occupations.remove(&uuid);
         self.clicked_cores.remove(&uuid);
         self.ruler_block_clicks.remove(&uuid);
+        self.locked_block_clicks.remove(&uuid);
         self.pending_placements.remove(&uuid);
         self.menus.remove(&uuid);
         self.member_inputs.remove(&uuid);

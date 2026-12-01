@@ -347,7 +347,7 @@ impl Hooks for Mod {
         })
     }
 
-    #[listener(priority = 100)]
+    #[listener(priority = 100, receive_cancelled)]
     fn right_click_block(&self, host: HostSide, event: &mut RightClickBlockEvent<'_>) -> Flow {
         let HostSide::Server(host) = host else {
             return Flow::Continue;
@@ -357,11 +357,24 @@ impl Hooks for Mod {
         };
         let dimension = dimension_name(&event.click.dimension);
         let pos = event.click.pos;
+        let uuid = Uuid::from_u128(player.uuid());
+        if self.service().deny_locked_block_click(
+            uuid,
+            dimension,
+            pos,
+            event.click.hand,
+            event.click.stack,
+        ) {
+            *event.cancellation_result = InteractionResult::Fail;
+            return Flow::Cancel;
+        }
+        if event.cancelled {
+            return Flow::Continue;
+        }
         let level = host.level(dimension);
         let block_key = level.and_then(|level| level.block(host, pos));
         let block = block_key.map(|key| key.id(host));
         let flag = block.as_deref().and_then(interaction_flag);
-        let uuid = Uuid::from_u128(player.uuid());
         {
             let mut service = self.service();
             service.clicked_cores.remove(&uuid);
@@ -401,13 +414,7 @@ impl Hooks for Mod {
         } else {
             false
         };
-        let (core, locked) = {
-            let service = self.service();
-            (
-                service.core(dimension, pos).map(|area| area.id),
-                service.error.is_some(),
-            )
-        };
+        let core = self.service().core(dimension, pos).map(|area| area.id);
         if let Some(area) = core {
             if event.click.hand == mod_api::Hand::Main {
                 let page = if event
@@ -435,7 +442,6 @@ impl Hooks for Mod {
             return Flow::Cancel;
         }
         if slimefun
-            || locked
             || flag
                 .is_some_and(|flag| self.check(host, player, dimension, pos, flag) == Flow::Cancel)
         {
@@ -472,12 +478,32 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
-    #[listener(priority = 100)]
+    #[listener(priority = 100, receive_cancelled)]
     fn right_click_item(&self, host: HostSide, event: &mut RightClickItemEvent<'_>) -> Flow {
         let HostSide::Server(host) = host else {
             return Flow::Continue;
         };
-        if event.click.hand != mod_api::Hand::Main
+        if self.service().deny_locked_item_click(
+            Uuid::from_u128(event.click.player),
+            dimension_name(&event.click.dimension),
+            event.click.hand,
+            event.click.stack,
+            || {
+                let entity = host.player(event.click.player)?.entity();
+                let range = host
+                    .living(entity)?
+                    .attribute_value(host, "minecraft:block_interaction_range")?;
+                entity
+                    .pick(host, range)
+                    .filter(|hit| !hit.miss)
+                    .map(|hit| hit.block)
+            },
+        ) {
+            *event.cancellation_result = InteractionResult::Fail;
+            return Flow::Cancel;
+        }
+        if event.cancelled
+            || event.click.hand != mod_api::Hand::Main
             || !cores::is_expansion_ruler(host, event.click.stack)
         {
             return Flow::Continue;

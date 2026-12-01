@@ -1349,6 +1349,183 @@ fn info_lists_members_in_insertion_order_after_deletion_and_a_save_reload() {
 }
 
 #[test]
+fn locked_right_clicks_deny_both_hands_on_cores_and_wilderness_for_guests_and_admins() {
+    use mod_api::{
+        BlockClick, BlockHit, Flow, Hand, Hooks, HostSide, InteractionResult, LevelDimension,
+        LogicalSide, RightClickBlockEvent, TriState, testing::FakeHost,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = crate::Mod::default();
+    let mut host = FakeHost::new();
+    {
+        let mut service = plugin.service();
+        service.start(dir.path().into());
+        service.index.add(area(1, [0, 64, 0], 8)).unwrap();
+        service
+            .config
+            .as_mut()
+            .unwrap()
+            .settings
+            .permission_nodes
+            .insert(
+                OWNER,
+                [
+                    ("PurtmarsArea.bypass".into(), true),
+                    ("PurtmarsArea.command.admin".into(), true),
+                ]
+                .into(),
+            );
+        service.error = Some("测试锁定".into());
+    }
+    mod_api::__private::initialize().unwrap();
+    let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+    for (uuid, id) in [(OWNER, 11), (GUEST, 12)] {
+        host.join(uuid.as_u128(), id);
+        for pos in [[0, 64, 0], [128, 64, 0]] {
+            for hand in [Hand::Main, Hand::Off] {
+                let hit = BlockHit::new(pos.map(f64::from), [0, 1, 0], false);
+                let click = BlockClick::from(mod_api::__private::built::BlockClick {
+                    side: LogicalSide::Server,
+                    dimension: LevelDimension::Overworld,
+                    pos,
+                    hit,
+                    hand,
+                    stack: None,
+                    player: uuid.as_u128(),
+                    player_entity_id: id as i32,
+                });
+                let mut answer = InteractionResult::Pass;
+                let outcome = plugin.right_click_block(
+                    HostSide::Server(&mut host),
+                    &mut RightClickBlockEvent {
+                        click: &click,
+                        use_block: &mut TriState::Default,
+                        use_item: &mut TriState::Default,
+                        cancellation_result: &mut answer,
+                        cancelled: hand == Hand::Off,
+                    },
+                );
+                assert_eq!(outcome, Flow::Cancel);
+                assert_eq!(answer, InteractionResult::Fail);
+            }
+        }
+    }
+    let service = plugin.service();
+    assert_eq!(service.denials, BTreeMap::from([(Flag::Build, 8)]));
+    assert_eq!(
+        service.pending_notices,
+        vec![
+            (OWNER, "领地系统已锁定，请联系管理员".into()),
+            (GUEST, "领地系统已锁定，请联系管理员".into())
+        ]
+    );
+    assert!(service.menus.is_empty());
+    drop(service);
+    std::thread::sleep(std::time::Duration::from_millis(1002));
+    let mut service = plugin.service();
+    assert!(service.deny_locked_block_click(
+        GUEST,
+        "minecraft:overworld",
+        [128, 64, 0],
+        Hand::Off,
+        None
+    ));
+    assert_eq!(service.pending_notices.len(), 3);
+    assert_eq!(service.denials[&Flag::Build], 9);
+}
+
+#[test]
+fn locked_air_item_use_is_cancelled_before_either_hand_can_use_its_item() {
+    use mod_api::{
+        Flow, Hand, Hooks, HostSide, Identifier, InteractionResult, ItemClick, ItemStack,
+        LevelDimension, LogicalSide, RightClickItemEvent, prelude::ItemsHost, testing::FakeHost,
+    };
+    let plugin = crate::Mod::default();
+    let mut host = FakeHost::new();
+    let id = Identifier::parse("minecraft:snowball").unwrap();
+    host.registries.resolve_items([id.clone()]).unwrap();
+    let stack = ItemStack::new(host.item_key(&id).unwrap(), 4).unwrap();
+    host.join(GUEST.as_u128(), 12);
+    plugin.service().error = Some("测试锁定".into());
+    for hand in [Hand::Main, Hand::Off] {
+        let click = ItemClick::from(mod_api::__private::built::ItemClick {
+            side: LogicalSide::Server,
+            dimension: LevelDimension::Overworld,
+            pos: [0, 64, 0],
+            hand,
+            stack: &stack,
+            player: GUEST.as_u128(),
+            player_entity_id: 12,
+        });
+        let mut answer = InteractionResult::Pass;
+        let outcome = plugin.right_click_item(
+            HostSide::Server(&mut host),
+            &mut RightClickItemEvent {
+                click: &click,
+                cancellation_result: &mut answer,
+                cancelled: hand == Hand::Off,
+            },
+        );
+        assert_eq!(outcome, Flow::Cancel);
+        assert_eq!(answer, InteractionResult::Fail);
+    }
+    let service = plugin.service();
+    assert_eq!(service.denials[&Flag::Build], 2);
+    assert_eq!(service.pending_notices.len(), 1);
+}
+
+#[test]
+fn locked_item_use_matches_the_block_hand_and_stack_or_counts_a_new_event() {
+    use mod_api::{Hand, Identifier, ItemStack, prelude::ItemsHost, testing::FakeHost};
+    let mut host = FakeHost::new();
+    let ids = ["minecraft:paper", "minecraft:stick"].map(|id| Identifier::parse(id).unwrap());
+    host.registries.resolve_items(ids.clone()).unwrap();
+    let stack = ItemStack::new(host.item_key(&ids[0]).unwrap(), 1).unwrap();
+    let another_count = ItemStack::new(stack.item(), 3).unwrap();
+    let stick = ItemStack::new(host.item_key(&ids[1]).unwrap(), 1).unwrap();
+    let mut named = stack.clone();
+    named
+        .set_components([("minecraft:custom_name".into(), crate::cores::text("标记"))].into())
+        .unwrap();
+    let dimension = "minecraft:overworld";
+    let pos = [2, 65, 3];
+    let mut service = Service::default();
+    assert!(!service.deny_locked_block_click(GUEST, dimension, pos, Hand::Main, Some(&stack)));
+    assert!(!service.deny_locked_item_click(GUEST, dimension, Hand::Off, &stack, || panic!()));
+    service.error = Some("锁定".into());
+    for (hand, held, hit, world, repeated) in [
+        (Hand::Main, &another_count, Some(pos), dimension, true),
+        (Hand::Main, &stack, None, dimension, false),
+        (Hand::Off, &stack, Some(pos), dimension, false),
+        (Hand::Main, &named, Some(pos), dimension, false),
+        (Hand::Main, &stick, Some(pos), dimension, false),
+        (Hand::Main, &stack, Some([3, 65, 3]), dimension, false),
+        (Hand::Main, &stack, Some(pos), "minecraft:the_nether", false),
+    ] {
+        let start = service.denials.get(&Flag::Build).copied().unwrap_or(0);
+        assert!(service.deny_locked_block_click(GUEST, dimension, pos, Hand::Main, Some(&stack)));
+        assert!(service.deny_locked_item_click(GUEST, world, hand, held, || hit));
+        assert_eq!(
+            service.denials[&Flag::Build] - start,
+            if repeated { 1 } else { 2 }
+        );
+        // Only a ray that actually hit a block consumes Paper's preceding block event.
+        let before = service.denials[&Flag::Build];
+        assert!(service.deny_locked_item_click(GUEST, dimension, Hand::Main, &stack, || Some(pos)));
+        assert_eq!(
+            service.denials[&Flag::Build] - before,
+            u64::from(hit.is_some())
+        );
+    }
+    assert_eq!(service.pending_notices.len(), 1);
+    assert!(service.deny_locked_block_click(GUEST, dimension, pos, Hand::Main, Some(&stack)));
+    service.quit(GUEST);
+    assert!(service.deny_locked_item_click(GUEST, dimension, Hand::Off, &stack, || panic!()));
+    assert_eq!(service.pending_notices.len(), 2);
+}
+
+#[test]
 fn failed_mutation_keeps_in_memory_protected_land() {
     let dir = tempfile::tempdir().unwrap();
     let mut service = Service::default();
