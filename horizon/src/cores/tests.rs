@@ -15,7 +15,7 @@ const BLOCKS: &[(&str, bool, bool)] = &[
     ("minecraft:stone", true, false),
     ("minecraft:sand", true, true),
     ("minecraft:cobweb", false, false),
-    ("minecraft:pointed_dripstone", false, true),
+    ("minecraft:pointed_dripstone", true, true),
 ];
 
 impl MaterialHost {
