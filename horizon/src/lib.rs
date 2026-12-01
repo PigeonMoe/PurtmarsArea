@@ -180,8 +180,8 @@ impl Hooks for Mod {
             return Flow::Cancel;
         }
         let reply = commands::run(self, host, event);
-        for line in reply.unwrap_or_else(|error| vec![error]) {
-            let _ = host.commands().feedback(message(line));
+        for line in reply.unwrap_or_else(|error| vec![message(error)]) {
+            let _ = host.commands().feedback(line);
         }
         Flow::Cancel
     }
@@ -1653,7 +1653,8 @@ fn dimension_name(dimension: &LevelDimension) -> &str {
 }
 
 fn message(line: impl Into<String>) -> Text {
-    Text::literal(format!("[PurtmarsArea] {}", line.into()))
+    presentation::colored("[PurtmarsArea] ", "yellow")
+        .append(presentation::colored(&line.into(), "white"))
 }
 
 fn tell(host: &mut dyn ServerHost, player: PlayerRef, line: impl Into<String>) {

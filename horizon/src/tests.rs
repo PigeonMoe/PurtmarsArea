@@ -42,7 +42,21 @@ fn paper_admin_diagnostics_show_localized_counters_and_recent_explosions() {
             command: &command,
             cancelled: false,
         };
-        crate::commands::run(&plugin, &mut host, &event).unwrap()
+        crate::commands::run(&plugin, &mut host, &event)
+            .unwrap()
+            .into_iter()
+            .map(|text| {
+                assert_eq!(
+                    text.content,
+                    mod_api::text::TextContent::Literal("[PurtmarsArea] ".into())
+                );
+                let mod_api::text::TextContent::Literal(ref value) = text.children[0].content
+                else {
+                    panic!("expected diagnostic text")
+                };
+                value.clone()
+            })
+            .collect::<Vec<_>>()
     };
     assert_eq!(run("mirror"), ["保护拦截计数（本次启动）："]);
     assert_eq!(
@@ -147,6 +161,9 @@ mod entity_interaction_host {
 
     impl Backend for TestHost {}
     impl EntitiesBackend for TestHost {
+        fn entity_position(&self, _: EntityRef) -> Option<[f64; 3]> {
+            Some(self.position)
+        }
         fn entity_block_position(&self, entity: EntityRef) -> Option<[i32; 3]> {
             (entity.id() == STAND).then(|| crate::block_position(self.position))
         }
@@ -1167,6 +1184,168 @@ fn corrupt_record_prevents_load_and_preserves_original() {
         bad
     );
     assert!(parse("schema: 42\nareas: {}").is_err());
+}
+
+#[test]
+fn saving_recovers_the_current_disk_snapshot_or_locks_until_reloaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("areas.yml");
+    let backup = dir.path().join("areas.yml.bak");
+    let mut service = Service::default();
+    service.start(dir.path().into());
+    service
+        .change(|index, _| index.add(area(1, [0, 64, 0], 8)))
+        .unwrap();
+    let mut on_disk = Store::new(dir.path().into()).load().unwrap();
+    on_disk.areas.get_mut(&OWNER).unwrap().name = "磁盘上的领地".into();
+    Store::new(dir.path().into()).save(&on_disk).unwrap();
+    fs::remove_file(&backup).unwrap();
+    fs::create_dir(&backup).unwrap();
+    let contents = fs::read(&file).unwrap();
+    assert!(service.save().unwrap_err().starts_with("修改未完成："));
+    assert!(service.ready().is_ok());
+    assert_eq!(service.index.areas[&OWNER].name, "磁盘上的领地");
+    assert_eq!(fs::read(&file).unwrap(), contents);
+    fs::remove_dir(&backup).unwrap();
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert!(service.save().unwrap_err().starts_with("修改未完成："));
+    assert!(service.error.is_some());
+    assert_eq!(
+        service.ready().err().as_deref(),
+        Some("领地系统已锁定，请联系管理员修复配置或数据")
+    );
+    assert!(!service.natural("minecraft:overworld", [1000, 64, 1000], Flag::Build));
+    fs::remove_dir(&file).unwrap();
+    fs::write(&file, &contents).unwrap();
+    service.reload(|_| Ok(())).unwrap();
+    assert!(service.ready().is_ok());
+    assert_eq!(service.index.areas[&OWNER].name, "磁盘上的领地");
+}
+
+#[test]
+fn help_preserves_paper_colors_and_admin_visibility_and_info_checks_health_first() {
+    use mod_api::{
+        CommandInvocation, CommandSource, DimensionKey, PermissionLevel, RunModCommandEvent,
+        testing::FakeHost, text::TextContent,
+    };
+    let plugin = crate::Mod::default();
+    let mut host = FakeHost::new();
+    let mut run = |verb: &str, permission| {
+        let source = CommandSource::Console { permission };
+        let command = CommandInvocation::new(
+            vec!["pa".into(), verb.into()],
+            Vec::new(),
+            DimensionKey::OVERWORLD,
+            [0.; 3],
+        );
+        crate::commands::run(
+            &plugin,
+            &mut host,
+            &RunModCommandEvent {
+                source: &source,
+                command: &command,
+                cancelled: false,
+            },
+        )
+    };
+    let guest = run("help", PermissionLevel::All).unwrap();
+    let admin = run("help", PermissionLevel::Owners).unwrap();
+    assert_eq!(guest.len(), 3);
+    assert_eq!(admin.len(), 4);
+    assert_eq!(guest[0].style.color.as_deref(), Some("yellow"));
+    assert_eq!(guest[0].children[0].style.color.as_deref(), Some("white"));
+    assert_eq!(
+        guest[1].content,
+        TextContent::Literal("/pa set 权限 true/false [成员] | name 名称".into())
+    );
+    assert_eq!(admin[2].style.color.as_deref(), Some("gray"));
+    assert_eq!(guest[2], admin[3]);
+    assert!(matches!(run("save", PermissionLevel::All),Err(message) if message=="需要管理员权限"));
+    let directory = tempfile::tempdir().unwrap();
+    plugin.service().start(directory.path().into());
+    assert!(
+        matches!(run("info", PermissionLevel::Owners),Err(message) if message=="该命令只能由玩家执行")
+    );
+    let saved = run("save", PermissionLevel::Owners).unwrap();
+    assert_eq!(
+        saved[0].children[0].content,
+        TextContent::Literal("领地数据已保存".into())
+    );
+    plugin.service().error = Some("测试锁定".into());
+    assert!(
+        matches!(run("info", PermissionLevel::Owners),Err(message) if message=="领地系统已锁定，请联系管理员修复配置或数据")
+    );
+}
+
+#[test]
+fn info_lists_members_in_insertion_order_after_deletion_and_a_save_reload() {
+    use entity_interaction_host::TestHost;
+    use mod_api::{
+        CommandInvocation, CommandSource, DimensionKey, PermissionLevel, RunModCommandEvent,
+        testing::FakeHost, text::TextContent,
+    };
+
+    let plugin = crate::Mod::default();
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut service = plugin.service();
+        service.start(dir.path().into());
+        let mut claim = area(1, [0, 64, 0], 8);
+        for name in ["Zulu", "Middle", "Alpha"] {
+            claim.members.insert(
+                name.to_lowercase(),
+                Member {
+                    name: name.into(),
+                    flags: BTreeMap::new(),
+                },
+            );
+        }
+        claim.members.shift_remove("middle");
+        service.index.add(claim).unwrap();
+        service.save().unwrap();
+        service.reload(|_| Ok(())).unwrap();
+    }
+    mod_api::__private::initialize().unwrap();
+    let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+    let mut host = TestHost {
+        fake: FakeHost::new(),
+        position: [0.0, 64.0, 0.0],
+    };
+    host.fake.join(GUEST.as_u128(), 22).name = "Guest".into();
+    let player = mod_api::prelude::PlayersHost::player(&host, GUEST.as_u128()).unwrap();
+    let source = CommandSource::Player {
+        player,
+        permission: PermissionLevel::All,
+    };
+    let command = CommandInvocation::new(
+        vec!["pa".into(), "info".into()],
+        Vec::new(),
+        DimensionKey::OVERWORLD,
+        [0.0; 3],
+    );
+    let lines = crate::commands::run(
+        &plugin,
+        &mut host,
+        &RunModCommandEvent {
+            source: &source,
+            command: &command,
+            cancelled: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(lines.len(), 4);
+    assert_eq!(
+        lines[0].content,
+        TextContent::Literal("[PurtmarsArea] ".into())
+    );
+    for line in &lines[1..] {
+        assert_eq!(line.style.color.as_deref(), Some("gray"));
+    }
+    assert_eq!(
+        lines[3].content,
+        TextContent::Literal("成员：Zulu, Alpha | 扩展 0".into())
+    );
 }
 
 #[test]

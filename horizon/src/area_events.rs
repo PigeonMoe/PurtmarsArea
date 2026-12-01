@@ -1,5 +1,4 @@
-use std::collections::BTreeMap;
-
+use indexmap::IndexMap;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -32,7 +31,7 @@ struct AreaSnapshot<'a> {
     farewell: &'a str,
     volumes: Vec<VolumeSnapshot<'a>>,
     flags: &'a Rules,
-    members: &'a BTreeMap<String, Member>,
+    members: &'a IndexMap<String, Member>,
 }
 
 #[derive(Serialize)]

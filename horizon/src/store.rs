@@ -1,4 +1,5 @@
 use crate::model::{Area, AreaIndex, Flag, Member, Point, Rules, Volume, player_name};
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -205,8 +206,8 @@ struct StoredArea<V> {
     volumes: Vec<V>,
     #[serde(default, skip_serializing_if = "Rules::is_empty")]
     flags: Rules,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    members: BTreeMap<String, Member>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    members: IndexMap<String, Member>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -246,7 +247,7 @@ struct LegacyArea {
     #[serde(default)]
     flags: Rules,
     #[serde(default)]
-    members: BTreeMap<String, Rules>,
+    members: IndexMap<String, Rules>,
 }
 
 fn default_material() -> String {

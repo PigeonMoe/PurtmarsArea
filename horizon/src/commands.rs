@@ -1,12 +1,14 @@
 use crate::{
-    Mod, actor, block_position, cores,
+    Mod, actor, block_position, cores, message,
     model::Flag,
+    presentation::colored,
     service::{Actor, Service, manager_area},
 };
 use mod_api::{
     Command, CommandArgumentError, CommandArgumentKind, CommandArgumentType, CommandArgumentValue,
     CommandInvocation, CommandSender, CommandSource, CommandSuggestion,
     PlayerCommandLiteralsSentEvent, RunModCommandEvent, ServerHost, Suggestion, TabCompleteEvent,
+    Text,
 };
 
 const ROOTS: [&str; 3] = ["purtmarsarea", "pa", "area"];
@@ -195,7 +197,7 @@ pub fn run(
     modification: &Mod,
     host: &mut dyn ServerHost,
     event: &RunModCommandEvent<'_>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<Text>, String> {
     let command = event.command;
     let subcommand = command.literals.get(1).map(String::as_str).unwrap_or("");
     let mut service = modification.service();
@@ -211,27 +213,26 @@ pub fn run(
     let reply = match subcommand {
         "" | "help" => {
             let mut lines = vec![
-                "领地管理 /pa info | menu | list | add 玩家 | remove 玩家".into(),
-                "领地传送 /pa travel".into(),
-                "/pa set 权限 true/false [成员] | name 名称".into(),
+                colored("领地管理 ", "yellow").append(colored(
+                    "/pa info | menu | list | add 玩家 | remove 玩家",
+                    "white",
+                )),
+                colored("/pa set 权限 true/false [成员] | name 名称", "white"),
             ];
             if admin {
-                lines.push("管理：/pa item 核心编号 [在线玩家] [数量] | save | reload | import | mirror | status | explosions".into());
+                lines.push(colored("管理：/pa item 核心编号 [在线玩家] [数量] | save | reload | import | mirror | status | explosions", "gray"));
             }
+            lines.push(colored("领地传送 /pa travel", "white"));
             return Ok(lines);
         }
-        "status" => format!(
-            "Horizon | 领地 {} | {}",
-            service.index.areas.len(),
-            service
-                .error
-                .as_deref()
-                .unwrap_or(if service.store.is_some() {
-                    "正常"
-                } else {
-                    "未加载"
-                })
-        ),
+        "status" => {
+            let count = service.index.areas.len();
+            match &service.error {
+                Some(error) => format!("Horizon | 领地 {count} | 保护锁定：{error}"),
+                None if service.store.is_some() => format!("Horizon | 领地 {count} | 正常"),
+                None => format!("Horizon | 领地 {count} | 未加载"),
+            }
+        }
         "mirror" => {
             let mut lines = vec!["保护拦截计数（本次启动）：".into()];
             lines.extend(
@@ -240,7 +241,7 @@ pub fn run(
                     .iter()
                     .map(|(flag, count)| format!("{}: {count}", flag.title())),
             );
-            return Ok(lines);
+            return Ok(lines.into_iter().map(message).collect());
         }
         "explosions" => {
             let mut lines = vec!["最近 10 次爆炸（本次启动，新到旧）：".into()];
@@ -249,18 +250,25 @@ pub fn run(
             } else {
                 lines.extend(service.explosions.iter().cloned());
             }
-            return Ok(lines);
+            return Ok(lines.into_iter().map(message).collect());
         }
         "save" => {
             service.save()?;
-            "已保存领地".into()
+            "领地数据已保存".into()
         }
         "load" | "reload" => {
-            service.reload(|config| cores::validate(host, config))?;
-            let count = service.index.areas.len();
+            let loaded = service.reload(|config| cores::validate(host, config));
             drop(service);
-            host.commands().refresh_commands();
-            format!("已加载 {count} 个领地")
+            match loaded {
+                Ok(()) => {
+                    host.commands().refresh_commands();
+                    "配置与领地数据已载入".into()
+                }
+                Err(error) => {
+                    eprintln!("[PurtmarsArea] 领地加载失败，进入保护锁定模式：{error}");
+                    "载入失败，系统已保护锁定，请查看日志".into()
+                }
+            }
         }
         "import" => {
             let online: Vec<_> = host
@@ -295,8 +303,11 @@ pub fn run(
             format!("已向 {name} 发放 {count} 个核心")
         }
         _ => {
+            if subcommand == "info" {
+                service.ready()?;
+            }
             let CommandSource::Player { player, .. } = *event.source else {
-                return Err("此命令需要玩家执行".into());
+                return Err("该命令只能由玩家执行".into());
             };
             let actor = actor(host, player).ok_or("无法读取玩家身份")?;
             let dimension = player.dimension(host).ok_or("无法读取当前维度")?;
@@ -317,29 +328,41 @@ pub fn run(
                 "info" => {
                     let v = &area.volumes[0];
                     return Ok(vec![
-                        format!("{} | 主人 {} | ID {}", area.name, area.owner_name, area.id),
-                        format!(
-                            "核心 {} {},{},{} | 大小 {}×{}×{}",
-                            area.world,
-                            v.core_pos[0],
-                            v.core_pos[1],
-                            v.core_pos[2],
-                            v.max[0] - v.min[0] + 1,
-                            v.max[1] - v.min[1] + 1,
-                            v.max[2] - v.min[2] + 1
+                        info_heading(
+                            host,
+                            &format!("{} | 主人 {} | ID {}", area.name, area.owner_name, area.id),
                         ),
-                        format!(
-                            "主核心边界 X {}..{} | Y {}..{} | Z {}..{}",
-                            v.min[0], v.max[0], v.min[1], v.max[1], v.min[2], v.max[2]
+                        colored(
+                            &format!(
+                                "核心 {} {},{},{} | 大小 {}×{}×{}",
+                                area.world,
+                                v.core_pos[0],
+                                v.core_pos[1],
+                                v.core_pos[2],
+                                v.max[0] - v.min[0] + 1,
+                                v.max[1] - v.min[1] + 1,
+                                v.max[2] - v.min[2] + 1
+                            ),
+                            "gray",
                         ),
-                        format!(
-                            "成员：{} | 扩展 {}",
-                            area.members
-                                .values()
-                                .map(|member| member.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                            area.volumes.len() - 1
+                        colored(
+                            &format!(
+                                "主核心边界 X {}..{} | Y {}..{} | Z {}..{}",
+                                v.min[0], v.max[0], v.min[1], v.max[1], v.min[2], v.max[2]
+                            ),
+                            "gray",
+                        ),
+                        colored(
+                            &format!(
+                                "成员：{} | 扩展 {}",
+                                area.members
+                                    .values()
+                                    .map(|member| member.name.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                                area.volumes.len() - 1
+                            ),
+                            "gray",
                         ),
                     ]);
                 }
@@ -358,7 +381,7 @@ pub fn run(
                     service.change(|index, config| {
                         let area = manager_area(index, area_id, &actor, &config.settings)?;
                         let key = Service::member_key(area, name)?;
-                        area.members.remove(&key);
+                        area.members.shift_remove(&key);
                         Ok(())
                     })?;
                     format!("已移除成员 {name}")
@@ -412,7 +435,29 @@ pub fn run(
             }
         }
     };
-    Ok(vec![reply])
+    Ok(vec![message(reply)])
+}
+
+fn info_heading(host: &dyn ServerHost, line: &str) -> Text {
+    if !line.contains(['&', '§']) {
+        return message(line);
+    }
+    let mut chars = line.chars().peekable();
+    let mut legacy = String::from("§e[PurtmarsArea] §f");
+    while let Some(c) = chars.next() {
+        if c == '&'
+            && chars
+                .peek()
+                .is_some_and(|code| "0123456789abcdefklmnorx".contains(code.to_ascii_lowercase()))
+        {
+            legacy.push('§');
+            legacy.push(chars.next().unwrap().to_ascii_lowercase());
+        } else {
+            legacy.push(c);
+        }
+    }
+    host.text_from_legacy(&legacy)
+        .unwrap_or_else(|_| message(line))
 }
 
 pub fn string<'a>(command: &'a CommandInvocation, key: &str) -> Option<&'a str> {

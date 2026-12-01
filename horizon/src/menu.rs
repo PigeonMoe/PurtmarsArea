@@ -587,7 +587,7 @@ fn perform(
         Action::Remove(id, key) => {
             modification.service().change(|index, config| {
                 let area = manager_area(index, id, &actor, &config.settings)?;
-                area.members.remove(&key).ok_or("成员已被删除")?;
+                area.members.shift_remove(&key).ok_or("成员已被删除")?;
                 Ok(())
             })?;
             Page::Members(id, 0)

@@ -1,3 +1,4 @@
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use uuid::Uuid;
@@ -237,7 +238,7 @@ pub struct Area {
     pub farewell: String,
     pub volumes: Vec<Volume>,
     pub flags: Rules,
-    pub members: BTreeMap<String, Member>,
+    pub members: IndexMap<String, Member>,
 }
 
 impl Area {
@@ -258,7 +259,7 @@ impl Area {
             farewell: "离开 {name}".into(),
             volumes,
             flags: Rules::new(),
-            members: BTreeMap::new(),
+            members: IndexMap::new(),
         }
     }
 

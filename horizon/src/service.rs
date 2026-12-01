@@ -447,12 +447,26 @@ impl Service {
         hits > 0
     }
 
-    pub fn save(&self) -> Result<(), String> {
+    pub fn save(&mut self) -> Result<(), String> {
         self.ready()?;
-        self.store
-            .as_ref()
-            .ok_or("领地插件尚未加载")?
-            .save(&self.index)
+        let store = self.store.as_ref().ok_or("领地插件尚未加载")?;
+        if let Err(error) = store.save(&self.index) {
+            self.recover_failed_save(&error);
+            return Err(format!("修改未完成：{error}"));
+        }
+        Ok(())
+    }
+
+    fn recover_failed_save(&mut self, error: &str) {
+        let Some(store) = &self.store else { return };
+        match store.load() {
+            Ok(restored) => self.index = restored,
+            Err(restore) => {
+                eprintln!("[PurtmarsArea] 领地回读失败，进入保护锁定模式：{restore}");
+                self.error = Some(restore);
+            }
+        }
+        eprintln!("[PurtmarsArea] 领地保存失败：{error}");
     }
 
     pub fn change<T>(
@@ -462,10 +476,11 @@ impl Service {
         let config = self.ready()?;
         let mut candidate = self.index.clone();
         let result = edit(&mut candidate, config)?;
-        self.store
-            .as_ref()
-            .ok_or("领地插件尚未加载")?
-            .save(&candidate)?;
+        let store = self.store.as_ref().ok_or("领地插件尚未加载")?;
+        if let Err(error) = store.save(&candidate) {
+            self.recover_failed_save(&error);
+            return Err(format!("修改未完成：{error}"));
+        }
         self.index = candidate;
         Ok(result)
     }
@@ -734,7 +749,7 @@ fn bind_legacy(index: &mut AreaIndex, uuid: Uuid, name: &str) {
         if area.owner.is_none() && area.owner_name.eq_ignore_ascii_case(name) {
             area.owner = Some(uuid);
         }
-        if let Some(member) = area.members.remove(&name_key) {
+        if let Some(member) = area.members.shift_remove(&name_key) {
             area.members.entry(uuid_key.clone()).or_insert(member);
         }
     }

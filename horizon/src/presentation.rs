@@ -13,7 +13,7 @@ pub fn occupation(host: &mut dyn ServerHost, player: PlayerRef, owner: &str) {
     let _ = player.title(host, &title, &subtitle, [10, 40, 10]);
 }
 
-fn colored(value: &str, color: &str) -> Text {
+pub fn colored(value: &str, color: &str) -> Text {
     let mut style = TextStyle::default();
     style.color = Some(color.into());
     Text::literal(value).with_style(style)
