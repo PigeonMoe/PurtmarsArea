@@ -1,6 +1,6 @@
 id = "purtmarsarea"
 name = "PurtmarsArea"
-version = "2.1.1-horizon.21"
+version = "2.1.1-horizon.22"
 description = "普特莫斯领地保护"
 authors = ["PigeonMoe"]
 api = "0.2"
@@ -9,5 +9,5 @@ capabilities = ["registries"]
 
 [native]
 game = "26.3"
-horizon = "8c67ff3848c6f975e84cecaf0ba079e48b1e0f04"
+horizon = "3551616c4b8a625b2a2c569a6281fc5fd09881fc"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
