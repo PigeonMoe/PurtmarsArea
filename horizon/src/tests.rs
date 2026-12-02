@@ -503,6 +503,76 @@ fn mob_swings_reach_damage_without_reporting_a_denial_at_click_time() {
     });
 }
 
+
+#[test]
+fn armor_stand_swings_report_only_damage_reaching_the_damage_hook() {
+    use entity_interaction_host::{STAND, TestHost};
+    use mod_api::{DamagePlayer, LevelHost, LevelRandomHost, ModEntry, testing::FakeHost};
+
+    struct Level;
+    impl LevelHost for Level {}
+    impl LevelRandomHost for Level {}
+
+    mod_api::__private::initialize().unwrap();
+    let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = crate::Mod::default();
+    {
+        let mut service = plugin.service();
+        service.start(dir.path().into());
+        let mut claim = area(1, [0, 64, 0], 8);
+        claim.flags.insert(Flag::DamageAnimals, false);
+        service.index.add(claim).unwrap();
+    }
+    let admitted = plugin.service.clone();
+    let dimension = "minecraft:overworld";
+    let target = "minecraft:armor_stand";
+    let inside = [1.5, 64.0, 0.0];
+    let mut host = TestHost {
+        fake: FakeHost::new(),
+        position: inside,
+    };
+    host.fake.join(GUEST.as_u128(), 22).name = "Guest".into();
+    host.fake.players.acting = Some(GUEST.as_u128());
+    host.fake.level.entity(STAND, target);
+
+    let guest = DamagePlayer {
+        uuid: GUEST.as_u128(),
+        name: "Guest".into(),
+        permission: 0,
+        dimension: dimension.into(),
+        position: [5.0, 64.0, 0.0],
+    };
+    let owner = DamagePlayer {
+        uuid: OWNER.as_u128(),
+        name: "RenamedOwner".into(),
+        ..guest.clone()
+    };
+
+    let mods = [ModEntry::new("purtmarsarea", Box::new(plugin))].into();
+    mod_api::testing::with_dispatch(mods, || {
+        let mut canceled = false;
+        mod_api::dispatch_attack_entity(&mut host, STAND as i32, target, inside, &mut canceled);
+        assert!(!canceled, "a swing has not passed the stand's immunity checks");
+        assert!(admitted.lock().unwrap().denials.is_empty());
+
+        let damage = |player, position| {
+            let mut canceled = false;
+            mod_api::dispatch_entity_damage_target_pre(
+                &mut Level, dimension, target, position, true, Some(player), &mut canceled,
+            );
+            canceled
+        };
+        assert!(damage(&guest, inside));
+        assert!(!damage(&guest, [5.0, 64.0, 0.0]));
+        assert!(!damage(&owner, inside));
+        let service = admitted.lock().unwrap();
+        assert_eq!(service.denials.get(&Flag::DamageAnimals), Some(&1));
+        assert_eq!(service.pending_notices.len(), 1);
+        assert_eq!(service.pending_notices[0].0, GUEST);
+    });
+}
+
 #[test]
 fn end_fight_projectile_denial_is_reported_once_when_the_hit_reaches_damage() {
     use crate::combat::Shot;

@@ -1177,9 +1177,9 @@ impl Hooks for Mod {
             .entity(event.entity as u32)
             .and_then(|entity| host.living(entity))
             .is_some();
-        // Ordinary mobs reach entity_damage_target_pre after their hurt cooldown.
-        // Paper reports no damage event for a swing their immunity discards.
-        if living && !matches!(event.kind, "minecraft:armor_stand" | "minecraft:ender_dragon") {
+        // Mobs and armor stands reach entity_damage_target_pre after their
+        // immunity checks. Paper reports no damage event for a rejected swing.
+        if living && event.kind != "minecraft:ender_dragon" {
             return Flow::Continue;
         }
         self.check(
