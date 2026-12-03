@@ -299,7 +299,8 @@ impl Area {
 
 #[derive(Clone, Default)]
 pub struct AreaIndex {
-    pub areas: BTreeMap<Uuid, Area>,
+    // Paper saves and lists claims in insertion order.
+    pub areas: IndexMap<Uuid, Area>,
     chunks: HashMap<String, HashMap<(i32, i32), BTreeSet<Uuid>>>,
 }
 
@@ -358,7 +359,7 @@ impl AreaIndex {
     }
 
     pub fn remove(&mut self, id: Uuid) -> Option<Area> {
-        let area = self.areas.remove(&id)?;
+        let area = self.areas.shift_remove(&id)?;
         if let Some(chunks) = self.chunks.get_mut(&area.world) {
             for chunk in area.volumes.iter().flat_map(Volume::chunks) {
                 if let Some(entries) = chunks.get_mut(&chunk) {

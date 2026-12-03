@@ -190,7 +190,7 @@ impl Core {
 #[derive(Deserialize, Serialize)]
 struct Snapshot<V> {
     schema: u8,
-    areas: BTreeMap<Uuid, StoredArea<V>>,
+    areas: IndexMap<Uuid, StoredArea<V>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -485,7 +485,7 @@ impl Store {
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .ok_or("无效旧世界名称")?;
-            let records: BTreeMap<String, LegacyArea> =
+            let records: IndexMap<String, LegacyArea> =
                 decode(&fs::read_to_string(path).map_err(|e| e.to_string())?)?;
             for (location, record) in records {
                 let id = legacy_id(world, &location);

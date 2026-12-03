@@ -620,6 +620,7 @@ impl Service {
             }
             area.volumes.remove(volume);
             if !area.volumes.is_empty() {
+                // Paper reindexes the retained claim at the end after removing a secondary core.
                 index.add(area)?;
             }
             Ok(())
@@ -665,6 +666,10 @@ impl Service {
     ) -> Result<Volume, String> {
         let volume = self.preview_expansion(actor, dimension, height, selection)?;
         self.change(|index, _| {
+            let order = index
+                .areas
+                .get_index_of(&selection.area)
+                .ok_or("领地已发生变化")?;
             let mut area = index.remove(selection.area).ok_or("领地已发生变化")?;
             let target = area
                 .volumes
@@ -673,6 +678,8 @@ impl Service {
                 .ok_or("领地核心已发生变化")?;
             *target = volume.clone();
             index.add(area)?;
+            // Resizing a core in place keeps its position in the Paper area list.
+            index.areas.move_index(index.areas.len() - 1, order);
             Ok(volume)
         })
     }

@@ -2145,6 +2145,107 @@ fn legacy_import_is_deterministic_and_rejects_partial_import() {
 }
 
 #[test]
+fn paper_area_order_survives_both_yaml_schemas_and_ordinary_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().into());
+    let first = Uuid::from_u128(9);
+    let second = Uuid::from_u128(2);
+    let expected = [first, second];
+    for (schema, bounds) in [
+        (2, "rx: 2, ry: 2, rz: 2"),
+        (3, "min-x: 0, min-y: 64, min-z: 0, max-x: 0, max-y: 64, max-z: 0"),
+    ] {
+        let mut yaml = format!("schema: {schema}\nareas:\n");
+        for (id, world) in [(first, "world"), (second, "world_nether")] {
+            yaml.push_str(&format!(
+                "  {id}:\n    world: {world}\n    owner-name: Owner\n    volumes:\n    - {{x: 0, y: 64, z: 0, {bounds}}}\n"
+            ));
+        }
+        fs::write(dir.path().join("areas.yml"), yaml).unwrap();
+        let mut service = Service::default();
+        service.start(dir.path().into());
+        assert_eq!(service.index.areas.keys().copied().collect::<Vec<_>>(), expected);
+        service
+            .change(|index, _| {
+                let area = index.areas.get_mut(&first).unwrap();
+                area.name = "新名称".into();
+                area.flags.insert(Flag::Build, false);
+                Ok(())
+            })
+            .unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.areas.keys().copied().collect::<Vec<_>>(), expected);
+        assert_eq!(loaded.areas[&first].name, "新名称");
+        assert_eq!(loaded.at("world_nether", [0, 64, 0]).unwrap().id, second);
+    }
+}
+
+#[test]
+fn paper_area_order_appends_legacy_worlds_and_coordinates_in_their_archive_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("legacy-save");
+    fs::create_dir(&legacy).unwrap();
+    fs::write(
+        legacy.join("world_nether.yml"),
+        "90,64,0: {owner: NetherFirst, size: {x: 2, y: 2, z: 2}}\n\
+         10,64,0: {owner: NetherSecond, size: {x: 2, y: 2, z: 2}}\n",
+    )
+    .unwrap();
+    fs::write(
+        legacy.join("world.yml"),
+        "90,64,0: {owner: First, size: {x: 2, y: 2, z: 2}}\n\
+         10,64,0: {owner: Second, size: {x: 2, y: 2, z: 2}}\n",
+    )
+    .unwrap();
+    let mut service = Service::default();
+    service.start(dir.path().into());
+    service.index.add(area(9, [40, 64, 0], 4)).unwrap();
+    assert_eq!(service.import_legacy(&[]).unwrap(), 4);
+    assert_eq!(service.import_legacy(&[]).unwrap(), 0);
+    let loaded = Store::new(dir.path().into()).load().unwrap();
+    let stored: Vec<_> = loaded.areas.values().map(|area| area.owner_name.as_str()).collect();
+    assert_eq!(stored, ["Owner", "First", "Second", "NetherFirst", "NetherSecond"]);
+}
+
+#[test]
+fn paper_area_order_reindexes_only_on_paper_core_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut service = Service::default();
+    service.start(dir.path().into());
+    let mut first = area(1, [0, 64, 0], 4);
+    first.volumes.push(Volume::sized([64, 64, 0], [4; 3], "0".into()).unwrap());
+    service.index.add(first).unwrap();
+    let second = Uuid::from_u128(2);
+    service.index.add(area(2, [32, 64, 0], 4)).unwrap();
+    let third = Uuid::from_u128(3);
+    service.index.add(area(3, [96, 64, 0], 4)).unwrap();
+    let owner = Actor {
+        uuid: OWNER,
+        name: "Owner".into(),
+        operator: false,
+    };
+    let selection = crate::service::Expansion {
+        area: OWNER,
+        core: [0, 64, 0],
+        direction: ExpansionDirection::East,
+    };
+    service
+        .expand(&owner, "minecraft:overworld", -64..320, selection)
+        .unwrap();
+    let current = |service: &Service| service.index.areas.keys().copied().collect::<Vec<_>>();
+    assert_eq!(current(&service), [OWNER, second, third]);
+    assert_eq!(service.index.at("world", [5, 64, 0]).unwrap().id, OWNER);
+    assert!(service.remove_core(OWNER, [0, 64, 0]).is_err());
+    assert_eq!(current(&service), [OWNER, second, third]);
+    service.remove_core(OWNER, [64, 64, 0]).unwrap();
+    assert_eq!(current(&service), [second, third, OWNER]);
+    assert!(service.index.at("world", [64, 64, 0]).is_none());
+    assert_eq!(service.index.at("world", [5, 64, 0]).unwrap().id, OWNER);
+    let loaded = Store::new(dir.path().into()).load().unwrap();
+    assert_eq!(loaded.areas.keys().copied().collect::<Vec<_>>(), [second, third, OWNER]);
+}
+
+#[test]
 fn reimport_validates_existing_records_before_merging_new_areas() {
     let dir = tempfile::tempdir().unwrap();
     let legacy = dir.path().join("legacy-save");

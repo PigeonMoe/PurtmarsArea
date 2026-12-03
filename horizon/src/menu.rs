@@ -1,8 +1,9 @@
 use crate::{
     Mod, actor, cores,
-    model::{Area, ExpansionDirection, Flag, Point, Volume},
+    model::{Area, AreaIndex, ExpansionDirection, Flag, Point, Volume},
     presentation,
     service::{Actor, Expansion, Service, manager_area},
+    store::Settings,
     tell,
 };
 use mod_api::{
@@ -235,29 +236,7 @@ pub fn open(
                 view.pages(host, page, areas.len(), 45, Page::Travel);
                 view
             }
-            Page::List(page) => {
-                let mut view = View::new("领地列表", 6);
-                let areas: Vec<_> = service
-                    .index
-                    .areas
-                    .values()
-                    .filter(|area| actor.manages(&config.settings, area))
-                    .collect();
-                let page = clamp_page(page, areas.len(), 45);
-                for (slot, area) in areas.iter().skip(page * 45).take(45).enumerate() {
-                    let [x, y, z] = area.volumes[0].core_pos;
-                    let owner = format!("&7主人：{}", area.owner_name);
-                    let coordinates = format!("&7{} {x}, {y}, {z}", area.world);
-                    let label = format!("&e{}", area.name);
-                    view.button(
-                        slot,
-                        icon(host, "beacon", &label, &[&owner, &coordinates]),
-                        Action::Open(Page::Home(area.id, None)),
-                    );
-                }
-                view.pages(host, page, areas.len(), 45, Page::List);
-                view
-            }
+            Page::List(page) => list_view(host, &service.index, &actor, &config.settings, page),
             Page::Home(id, selected) => {
                 let area = area(id)?;
                 let core = match selected {
@@ -856,6 +835,36 @@ fn location(host: &dyn ServerHost, player: PlayerRef) -> Result<(String, [i32; 3
     Ok((dimension, pos))
 }
 
+fn list_view(
+    host: &dyn ServerHost,
+    index: &AreaIndex,
+    actor: &Actor,
+    settings: &Settings,
+    page: usize,
+) -> View {
+    const CAPACITY: usize = 45;
+    let mut view = View::new("领地列表", 6);
+    let areas: Vec<_> = index
+        .areas
+        .values()
+        .filter(|area| actor.manages(settings, area))
+        .collect();
+    let page = clamp_page(page, areas.len(), CAPACITY);
+    for (slot, area) in areas.iter().skip(page * CAPACITY).take(CAPACITY).enumerate() {
+        let [x, y, z] = area.volumes[0].core_pos;
+        let owner = format!("&7主人：{}", area.owner_name);
+        let coordinates = format!("&7{} {x}, {y}, {z}", area.world);
+        let label = format!("&e{}", area.name);
+        view.button(
+            slot,
+            icon(host, "beacon", &label, &[&owner, &coordinates]),
+            Action::Open(Page::Home(area.id, None)),
+        );
+    }
+    view.pages(host, page, areas.len(), CAPACITY, Page::List);
+    view
+}
+
 fn clamp_page(page: usize, count: usize, capacity: usize) -> usize {
     page.min(count.saturating_sub(1) / capacity)
 }
@@ -882,6 +891,49 @@ fn icon(host: &dyn ServerHost, material: &str, name: &str, lore: &[&str]) -> Opt
 mod tests {
     use super::*;
     use mod_api::{prelude::ItemsHost, testing::FakeHost};
+
+    #[test]
+    fn paper_area_order_spans_the_real_45_slot_list() {
+        let owner = Actor {
+            uuid: Uuid::from_u128(1),
+            name: "Owner".into(),
+            operator: false,
+        };
+        let mut index = AreaIndex::default();
+        let mut host = FakeHost::new();
+        host.registries
+            .resolve_items(["minecraft:arrow", "minecraft:beacon"].map(|id| Identifier::parse(id).unwrap()))
+            .unwrap();
+        for id in (1..=47).rev() {
+            let mut entry = Area::new(
+                Uuid::from_u128(id),
+                "world".into(),
+                Some(owner.uuid),
+                owner.name.clone(),
+                vec![Volume::sized([id as i32 * 8, 64, 0], [4; 3], "0".into()).unwrap()],
+            );
+            if id == 30 {
+                entry.owner = Some(Uuid::from_u128(199));
+                entry.owner_name = "Other".into();
+            }
+            index.add(entry).unwrap();
+        }
+        let settings = Settings::default();
+        let first = list_view(&host, &index, &owner, &settings, 0);
+        let next = list_view(&host, &index, &owner, &settings, 1);
+        let ids = |view: &View| {
+            view.actions.values().filter_map(|action| match action {
+                Action::Open(Page::Home(id, None)) => Some(id.as_u128()),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&first), (2..=47).rev().filter(|&id| id != 30).collect::<Vec<_>>());
+        assert_eq!(ids(&next), [1]);
+        assert!(!first.actions.contains_key(&45));
+        assert!(matches!(first.actions.get(&53), Some(Action::Open(Page::List(1)))));
+        assert!(matches!(next.actions.get(&45), Some(Action::Open(Page::List(0)))));
+        assert!(!next.actions.contains_key(&53));
+    }
 
     #[test]
     fn menu_clicks_preserve_paper_button_types_and_recheck_the_window() {
