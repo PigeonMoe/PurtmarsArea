@@ -463,7 +463,7 @@ dependencies = [
 
 [[package]]
 name = "purtmarsarea"
-version = "2.1.1-horizon.26"
+version = "2.1.1-horizon.27"
 dependencies = [
  "horizon-mod-api",
  "indexmap",

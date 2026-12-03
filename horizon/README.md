@@ -4,13 +4,13 @@ Horizon 26.3 原生服务端插件的 Rust 实现位于本目录。后续更新�
 
 ## 在 PigeonMoe Horizon 上构建
 
-已发布的 Horizon.22 源码包对应引擎提交 `3551616c4b8a625b2a2c569a6281fc5fd09881fc`。本分支的开发源码对应引擎提交 `465d8f009f12e79da33b80448d2d6e3ae4f03a8f`，以 `horizon-mod.toml` 中的锁定值为准。使用相应的引擎源码构建本地开发 SDK。生成的服务端运行时与执行构建的操作系统和 CPU 架构匹配。以下命令以 Linux 或 macOS 为例。
+已发布的 Horizon.22 源码包对应引擎提交 `3551616c4b8a625b2a2c569a6281fc5fd09881fc`。本分支的开发源码对应引擎提交 `dc7ff6518fb29015ad42ca07a34f18abacdd4c23`，以 `horizon-mod.toml` 中的锁定值为准。使用相应的引擎源码构建本地开发 SDK。生成的服务端运行时与执行构建的操作系统和 CPU 架构匹配。以下命令以 Linux 或 macOS 为例。
 
 先准备可运行的 `horizon-launcher`、Rustup、Python 3.11 或更新版本、JDK 25、兼容的 Minecraft Java Edition 26.3 客户端安装和对应的 26.3 服务端 JAR。使用绝对路径设置 `MINECRAFT_DIR` 及 `SERVER_JAR`。
 
 ```sh
 cd /absolute/path/to/pigeon-horizon
-git switch --detach 465d8f009f12e79da33b80448d2d6e3ae4f03a8f
+git switch --detach dc7ff6518fb29015ad42ca07a34f18abacdd4c23
 export RUSTUP_TOOLCHAIN="$(cat tools/ci/rust-version)"  # 1.99.1
 rustup toolchain install "$RUSTUP_TOOLCHAIN"
 rustup component add rust-src --toolchain "$RUSTUP_TOOLCHAIN"
