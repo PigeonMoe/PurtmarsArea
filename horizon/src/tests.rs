@@ -837,6 +837,66 @@ fn turtle_eggs_use_natural_build_only_for_non_players() {
 }
 
 #[test]
+fn farmland_trampling_uses_build_for_players_and_the_natural_claim() {
+    use mod_api::{FarmlandTramplePreEvent, Flow, Hooks, LoopReader, LoopSide, OwningLoop};
+
+    struct EmptyLoop;
+    impl LoopReader for EmptyLoop {
+        fn registry(&self, _: &str) -> Option<std::sync::Arc<[String]>> {
+            None
+        }
+        fn setting(&self, _: &str, _: &str) -> Option<String> {
+            None
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let plugin = crate::Mod::default();
+    let mut claim = area(1, [0, 64, 0], 8);
+    claim.flags.insert(Flag::Redstone, true);
+    {
+        let mut service = plugin.service();
+        service.start(directory.path().into());
+        service.index.add(claim).unwrap();
+    }
+    let context = OwningLoop::new(LoopSide::Server, &EmptyLoop);
+    let trample = |pos, player: Option<Uuid>| {
+        plugin.farmland_trample_pre(
+            &context,
+            &mut FarmlandTramplePreEvent {
+                dimension: "minecraft:overworld",
+                pos,
+                player: player.map(|id| id.as_u128()),
+                name: if player == Some(OWNER) {
+                    "Owner"
+                } else {
+                    "Guest"
+                },
+                permission_level: 0,
+                cancelled: false,
+            },
+        )
+    };
+    let field = [1, 64, 0];
+    assert_eq!(trample(field, Some(GUEST)), Flow::Cancel);
+    assert_eq!(trample(field, None), Flow::Cancel);
+    assert_eq!(trample(field, Some(OWNER)), Flow::Continue);
+    assert_eq!(trample([0, 64, 0], Some(OWNER)), Flow::Cancel);
+    assert_eq!(trample([20, 64, 0], Some(GUEST)), Flow::Continue);
+
+    plugin
+        .service()
+        .index
+        .areas
+        .get_mut(&OWNER)
+        .unwrap()
+        .flags
+        .insert(Flag::Build, true);
+    assert_eq!(trample(field, Some(GUEST)), Flow::Continue);
+    assert_eq!(trample(field, None), Flow::Continue);
+}
+
+#[test]
 fn standing_on_dripleaf_requires_build_and_preserves_a_core_even_for_its_owner() {
     let dir = tempfile::tempdir().unwrap();
     let mut service = Service::default();

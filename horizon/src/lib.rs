@@ -872,6 +872,24 @@ impl Hooks for Mod {
         )
     }
 
+    fn farmland_trample_pre(
+        &self,
+        _: &dyn mod_api::LoopContext,
+        event: &mut mod_api::FarmlandTramplePreEvent<'_>,
+    ) -> Flow {
+        let actor = event.player.map(|uuid| Actor {
+            uuid: Uuid::from_u128(uuid),
+            name: event.name.to_owned(),
+            operator: event.permission_level > 0,
+        });
+        flow(self.service().blocks_physical_trigger(
+            event.dimension,
+            event.pos,
+            actor.as_ref(),
+            Flag::Build,
+        ))
+    }
+
     fn block_fade(&self, _: &dyn LevelHost, event: &mut mod_api::BlockFadeEvent) -> Flow {
         flow(
             self.service()
