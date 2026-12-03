@@ -189,9 +189,25 @@ mod entity_interaction_host {
             ))
         }
     }
+    impl Players for TestHost {
+        fn server_players(&self) -> Vec<PlayerRef> {
+            self.fake.players.server_players()
+        }
+
+        fn acting_player(&self) -> Option<PlayerRef> {
+            self.fake.players.acting_player()
+        }
+
+        fn player_by_name(&self, name: &str) -> Option<PlayerRef> {
+            self.server_players().into_iter().find(|&player| {
+                self.player_name(player)
+                    .is_some_and(|account| account.eq_ignore_ascii_case(name))
+            })
+        }
+    }
     impl ServicesServerHost for TestHost {
         fn players(&self) -> &dyn Players {
-            &self.fake.players
+            self
         }
     }
     mod_api::impl_server_host_areas!(TestHost, except(services));
@@ -1416,6 +1432,198 @@ fn info_lists_members_in_insertion_order_after_deletion_and_a_save_reload() {
         lines[3].content,
         TextContent::Literal("成员：Zulu, Alpha | 扩展 0".into())
     );
+}
+
+#[test]
+fn paper_management_commands_match_feedback_and_persist_the_edit() {
+    use entity_interaction_host::TestHost;
+    use mod_api::{
+        CommandArgument, CommandArgumentValue, CommandInvocation, CommandSource, DimensionKey,
+        PermissionLevel, RunModCommandEvent, prelude::PlayersHost, testing::FakeHost,
+    };
+
+    mod_api::__private::initialize().unwrap();
+    let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = crate::Mod::default();
+    {
+        let mut service = plugin.service();
+        service.start(dir.path().into());
+        service.index.add(area(1, [0, 64, 0], 8)).unwrap();
+    }
+    let mut host = TestHost {
+        fake: FakeHost::new(),
+        position: [0.0, 64.0, 0.0],
+    };
+    host.fake.join(OWNER.as_u128(), 11).name = "Owner".into();
+    host.fake.join(GUEST.as_u128(), 12).name = "Guest".into();
+    let owner = CommandSource::Player {
+        player: host.player(OWNER.as_u128()).unwrap(),
+        permission: PermissionLevel::All,
+    };
+    let guest = CommandSource::Player {
+        player: host.player(GUEST.as_u128()).unwrap(),
+        permission: PermissionLevel::All,
+    };
+    let console = CommandSource::Console {
+        permission: PermissionLevel::Owners,
+    };
+    let mut run = |root: &str, source: &CommandSource, verb: &str, args: &[(&str, &str)]| {
+        let command = CommandInvocation::new(
+            vec![root.into(), verb.into()],
+            args.iter()
+                .map(|&(key, value)| {
+                    let value = if matches!(key, "member" | "flag" | "allowed") {
+                        CommandArgumentValue::Custom {
+                            kind: "purtmarsarea:completion_word".into(),
+                            value: value.into(),
+                        }
+                    } else {
+                        CommandArgumentValue::String(value.into())
+                    };
+                    CommandArgument::new(key.into(), value)
+                })
+                .collect(),
+            DimensionKey::OVERWORLD,
+            [0.0, 64.0, 0.0],
+        );
+        crate::commands::run(
+            &plugin,
+            &mut host,
+            &RunModCommandEvent {
+                source,
+                command: &command,
+                cancelled: false,
+            },
+        )
+    };
+
+    let member = &[("member", "Guest")];
+    assert_eq!(
+        run("pa", &guest, "add", member).unwrap_err(),
+        "只有领地主人或管理员可以管理"
+    );
+    assert_eq!(
+        run("pa", &owner, "add", member).unwrap(),
+        [crate::message("成员已更新")]
+    );
+    assert_eq!(
+        run(
+            "area",
+            &owner,
+            "set",
+            &[("flag", "build"), ("allowed", "FALSE"), ("member", "Guest")],
+        )
+        .unwrap(),
+        [crate::message("已设置 建筑与水桶：false")]
+    );
+    let saved = || Store::new(dir.path().into()).load().unwrap();
+    let member_key = GUEST.to_string();
+    assert_eq!(
+        saved().areas[&OWNER].members[&member_key]
+            .flags
+            .get(&Flag::Build),
+        Some(&false)
+    );
+    assert_eq!(
+        run("purtmarsarea", &owner, "remove", member).unwrap(),
+        [crate::message("成员已更新")]
+    );
+    assert!(!saved().areas[&OWNER].members.contains_key(&member_key));
+
+    let name = "界".repeat(30) + "🌱";
+    assert_eq!(
+        run("pa", &owner, "name", &[("name", &name)]).unwrap(),
+        [crate::message("领地名称已更新")]
+    );
+    assert_eq!(
+        run("pa", &owner, "name", &[("name", &format!("{name}界"))]).unwrap_err(),
+        "内容过长"
+    );
+    assert_eq!(
+        run("pa", &owner, "name", &[("name", " \t ")]).unwrap_err(),
+        "/pa name 名称"
+    );
+    assert_eq!(saved().areas[&OWNER].name, name);
+
+    let legacy = dir.path().join("legacy-save");
+    fs::create_dir(&legacy).unwrap();
+    let source_file = legacy.join("world.yml");
+    let source_data = b"100,64,0: {owner: Owner, size: {x: 4, y: 4, z: 4}, index: 0}\n";
+    fs::write(&source_file, source_data).unwrap();
+    assert_eq!(
+        run("pa", &console, "import", &[]).unwrap(),
+        [crate::message("旧数据已导入，原文件保留在 legacy-save")]
+    );
+    assert_eq!(fs::read(source_file).unwrap(), source_data);
+    assert!(saved().at("world", [100, 64, 0]).is_some());
+}
+
+#[test]
+fn retired_occupation_messages_do_not_require_a_player_healthy_store_or_claim() {
+    use entity_interaction_host::TestHost;
+    use mod_api::{
+        CommandArgument, CommandArgumentValue, CommandInvocation, CommandSource, DimensionKey,
+        PermissionLevel, RunModCommandEvent, prelude::PlayersHost, testing::FakeHost,
+    };
+
+    mod_api::__private::initialize().unwrap();
+    let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = crate::Mod::default();
+    {
+        let mut service = plugin.service();
+        service.start(dir.path().into());
+        service.index.add(area(1, [0, 64, 0], 8)).unwrap();
+        service.save().unwrap();
+    }
+    let disk = fs::read(dir.path().join("areas.yml")).unwrap();
+    let mut host = TestHost {
+        fake: FakeHost::new(),
+        position: [0.0, 64.0, 0.0],
+    };
+    host.fake.join(GUEST.as_u128(), 12).name = "Guest".into();
+    let guest = CommandSource::Player {
+        player: host.player(GUEST.as_u128()).unwrap(),
+        permission: PermissionLevel::All,
+    };
+    let console = CommandSource::Console {
+        permission: PermissionLevel::All,
+    };
+    let verify = |host: &mut TestHost| {
+        for (alias, source) in [("pa", &guest), ("area", &console), ("purtmarsarea", &guest)] {
+            for verb in ["welcome", "farewell"] {
+                let command = CommandInvocation::new(
+                    vec![alias.into(), verb.into()],
+                    vec![CommandArgument::new(
+                        "message".into(),
+                        CommandArgumentValue::String("不会保存的文本".into()),
+                    )],
+                    DimensionKey::OVERWORLD,
+                    host.position,
+                );
+                let response = crate::commands::run(
+                    &plugin,
+                    host,
+                    &RunModCommandEvent {
+                        source,
+                        command: &command,
+                        cancelled: false,
+                    },
+                );
+                assert_eq!(
+                    response.unwrap_err(),
+                    "占领提示采用固定样式，自动显示实际领地主人"
+                );
+            }
+        }
+    };
+    verify(&mut host);
+    host.position = [100.0, 64.0, 0.0];
+    verify(&mut host);
+    plugin.service().error = Some("测试锁定".into());
+    verify(&mut host);
+    assert_eq!(fs::read(dir.path().join("areas.yml")).unwrap(), disk);
 }
 
 #[test]

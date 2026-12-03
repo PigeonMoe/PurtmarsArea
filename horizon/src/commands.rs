@@ -13,7 +13,7 @@ use mod_api::{
 
 const ROOTS: [&str; 3] = ["purtmarsarea", "pa", "area"];
 const COMPLETION_WORD: &str = "purtmarsarea:completion_word";
-const HIDDEN_FROM_PLAYERS: &[&str] = &["welcome", "farewell"];
+const RETIRED_OCCUPATION_COMMANDS: &[&str] = &["welcome", "farewell"];
 const ADMIN: &[&str] = &[
     "item",
     "save",
@@ -91,7 +91,7 @@ pub fn hide_literals(modification: &Mod, event: &mut PlayerCommandLiteralsSentEv
     };
     let admin = player_admin(&modification.service(), &actor);
     for root in ROOTS {
-        for hidden in HIDDEN_FROM_PLAYERS {
+        for hidden in RETIRED_OCCUPATION_COMMANDS {
             event.hidden_literals.push(format!("{root} {hidden}"));
         }
         if !admin {
@@ -105,7 +105,7 @@ pub fn hide_literals(modification: &Mod, event: &mut PlayerCommandLiteralsSentEv
 
 fn visible_to_player(subcommand: &str, admin: bool) -> bool {
     subcommand != "life_menu"
-        && !HIDDEN_FROM_PLAYERS.contains(&subcommand)
+        && !RETIRED_OCCUPATION_COMMANDS.contains(&subcommand)
         && (admin || !ADMIN.contains(&subcommand))
 }
 
@@ -200,6 +200,9 @@ pub fn run(
 ) -> Result<Vec<Text>, String> {
     let command = event.command;
     let subcommand = command.literals.get(1).map(String::as_str).unwrap_or("");
+    if RETIRED_OCCUPATION_COMMANDS.contains(&subcommand) {
+        return Err("占领提示采用固定样式，自动显示实际领地主人".into());
+    }
     let mut service = modification.service();
     let admin = match *event.source {
         CommandSource::Player { player, .. } => {
@@ -277,7 +280,8 @@ pub fn run(
                 .into_iter()
                 .filter_map(|player| actor(host, player).map(|actor| (actor.uuid, actor.name)))
                 .collect();
-            format!("已导入 {} 个旧版领地", service.import_legacy(&online)?)
+            service.import_legacy(&online)?;
+            "旧数据已导入，原文件保留在 legacy-save".into()
         }
         "item" => {
             let id = string(command, "core").ok_or("缺少核心编号")?;
@@ -374,7 +378,7 @@ pub fn run(
                         service.remember(uuid::Uuid::from_u128(member.uuid()), &member_name)?;
                     }
                     service.add_member(area_id, &actor, name)?;
-                    format!("已添加成员 {name}")
+                    "成员已更新".into()
                 }
                 "remove" => {
                     let name = string(command, "member").ok_or("缺少玩家名称")?;
@@ -384,7 +388,7 @@ pub fn run(
                         area.members.shift_remove(&key);
                         Ok(())
                     })?;
-                    format!("已移除成员 {name}")
+                    "成员已更新".into()
                 }
                 "set" => {
                     let flag = Flag::parse(string(command, "flag").ok_or("缺少权限")?)?;
@@ -417,20 +421,22 @@ pub fn run(
                         }
                         Ok(())
                     })?;
-                    format!("已设置 {} 为 {value}", flag.title())
+                    format!("已设置 {}：{value}", flag.title())
                 }
                 "name" => {
-                    let name = string(command, "name").ok_or("缺少领地名称")?.trim();
-                    if name.is_empty() || name.encode_utf16().count() > 32 {
-                        return Err("领地名称须包含 1–32 个字符".into());
+                    let name = string(command, "name")
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .ok_or("/pa name 名称")?;
+                    if name.encode_utf16().count() > 32 {
+                        return Err("内容过长".into());
                     }
                     service.change(|index, config| {
                         manager_area(index, area_id, &actor, &config.settings)?.name = name.into();
                         Ok(())
                     })?;
-                    format!("领地名称已更新为 {name}")
+                    "领地名称已更新".into()
                 }
-                "welcome" | "farewell" => "领地使用固定格式的占领提示".into(),
                 _ => return Err("未知领地命令".into()),
             }
         }
