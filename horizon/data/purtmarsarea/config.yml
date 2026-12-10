@@ -13,6 +13,7 @@ Settings:
   ClaimWorld: {}
   IgnoreFlags: [teleport]
   Particle:
+    # 沿用 Paper 的秒数，每秒 20 个服务器刻，最少 1 秒。
     Period: 2
     Distance: 1.5
     Range: 50

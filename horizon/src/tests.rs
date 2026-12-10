@@ -2543,6 +2543,58 @@ fn usercache_migration_requires_a_matching_playerdata_record() {
 }
 
 #[test]
+fn default_boundary_particles_wait_two_paper_scheduler_runs() {
+    let data = tempfile::tempdir().unwrap();
+    let mut service = Service::default();
+    service.start(data.path().into());
+    assert!(!service.boundary_draw_due());
+    let mut draws = Vec::new();
+    for tick in 1..=85 {
+        service.ticks = tick;
+        if service.boundary_draw_due() {
+            draws.push(tick);
+        }
+    }
+    assert_eq!(draws, [40, 80]);
+}
+
+#[test]
+fn boundary_particle_reload_keeps_healthy_seconds_and_restart_resets_them() {
+    let data = tempfile::tempdir().unwrap();
+    let config = data.path().join("config.yml");
+    let mut service = Service::default();
+    service.start(data.path().into());
+    let original = fs::read_to_string(&config).unwrap();
+    let draws_through = |service: &mut Service, through: u64| {
+        (service.ticks + 1..=through)
+            .filter(|tick| {
+                service.ticks = *tick;
+                service.boundary_draw_due()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // One healthy second, followed by an unsuccessful reload and two locked seconds.
+    assert!(draws_through(&mut service, 20).is_empty());
+    fs::write(&config, "Settings: [").unwrap();
+    assert!(service.reload(|_| Ok(())).is_err());
+    assert!(draws_through(&mut service, 60).is_empty());
+
+    // The new period applies on the next scheduled tick and retains the healthy time.
+    fs::write(&config, original.replace("Period: 2", "Period: 3")).unwrap();
+    service.reload(|_| Ok(())).unwrap();
+    assert_eq!(draws_through(&mut service, 100), [100]);
+
+    service.start(data.path().into());
+    assert_eq!(draws_through(&mut service, 65), [60]);
+
+    // Paper clamps nonpositive periods to one scheduled second.
+    fs::write(&config, original.replace("Period: 2", "Period: -1")).unwrap();
+    service.reload(|_| Ok(())).unwrap();
+    assert_eq!(draws_through(&mut service, 105), [80, 100]);
+}
+
+#[test]
 fn boundary_particles_keep_paper_edges_range_and_budget() {
     let v = Volume::sized([0, 64, 0], [8; 3], "0".into()).unwrap();
     let settings = crate::store::Particle {

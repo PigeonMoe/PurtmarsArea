@@ -62,6 +62,7 @@ pub struct Service {
     pub menu_clicks: Vec<crate::menu::PendingClick>,
     pub member_inputs: HashMap<Uuid, crate::menu::MemberInput>,
     pub ticks: u64,
+    particle_seconds: u64,
     pub transit_entities: HashMap<u128, u64>,
     pub pending_notices: Vec<(Uuid, String)>,
     pub denied_shots: HashMap<crate::combat::Shot, Option<(Uuid, Flag)>>,
@@ -160,6 +161,19 @@ impl Service {
         self.config
             .as_ref()
             .ok_or_else(|| "领地插件尚未加载".into())
+    }
+
+    pub fn boundary_draw_due(&mut self) -> bool {
+        if self.ticks == 0 || !self.ticks.is_multiple_of(20) {
+            return false;
+        }
+        let Ok(config) = self.ready() else {
+            return false;
+        };
+        // Paper's repeating task runs every 20 ticks and only counts healthy runs.
+        let period = config.settings.particle.period.max(1) as u64;
+        self.particle_seconds = self.particle_seconds.saturating_add(1);
+        self.particle_seconds.is_multiple_of(period)
     }
 
     pub fn world<'a>(&'a self, dimension: &'a str) -> &'a str {

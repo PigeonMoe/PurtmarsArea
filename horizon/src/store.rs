@@ -66,7 +66,7 @@ impl Default for Settings {
 #[derive(Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Particle {
-    pub period: u64,
+    pub period: i32,
     pub distance: f64,
     pub range: f64,
     pub budget: usize,

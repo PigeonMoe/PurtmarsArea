@@ -55,17 +55,12 @@ pub fn draw_expansion_preview(
 }
 
 pub fn draw_boundaries(modification: &Mod, host: &mut dyn ServerHost) {
+    if !modification.service().boundary_draw_due() {
+        return;
+    }
     let Some(particle) = modification.boundary_particle.get() else {
         return;
     };
-    let period = {
-        let service = modification.service();
-        let Ok(config) = service.ready() else { return };
-        config.settings.particle.period.max(1)
-    };
-    if !modification.service().ticks.is_multiple_of(period) {
-        return;
-    }
 
     let options = ParticleOptions::simple(*particle);
     for player in host.players().server_players() {
