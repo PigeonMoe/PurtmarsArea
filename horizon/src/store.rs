@@ -25,12 +25,17 @@ pub struct Config {
 #[serde(default, rename_all = "PascalCase")]
 pub struct Settings {
     pub enable_world: BTreeSet<String>,
-    pub member_limit: usize,
-    pub member_input_timeout: u64,
+    #[serde(deserialize_with = "paper_int::<100, _>")]
+    pub member_limit: i32,
+    #[serde(deserialize_with = "paper_int::<60, _>")]
+    pub member_input_timeout: i32,
     pub particle: Particle,
     pub permission_nodes: BTreeMap<Uuid, BTreeMap<String, bool>>,
-    pub area_limit: usize,
+    #[serde(deserialize_with = "paper_int::<10, _>")]
+    pub area_limit: i32,
+    #[serde(deserialize_with = "paper_int::<128, _>")]
     pub max_radius: i32,
+    #[serde(deserialize_with = "paper_int::<256, _>")]
     pub max_side_length: i32,
     pub max_expansion_side_length: i32,
     pub claim_world: BTreeMap<String, BTreeSet<Flag>>,
@@ -66,10 +71,31 @@ impl Default for Settings {
 #[derive(Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Particle {
+    #[serde(deserialize_with = "paper_int::<2, _>")]
     pub period: i32,
     pub distance: f64,
     pub range: f64,
-    pub budget: usize,
+    #[serde(deserialize_with = "paper_int::<500, _>")]
+    pub budget: i32,
+}
+
+// Bukkit MemorySection.getInt(path, fallback) narrows Numbers via intValue().
+fn paper_int<'de, const DEFAULT: i32, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<i32, D::Error> {
+    let value = serde_yaml_ng::Value::deserialize(input)?;
+    Ok(match value {
+        serde_yaml_ng::Value::Number(number) => {
+            if let Some(integer) = number.as_i64() {
+                integer as i32
+            } else if let Some(integer) = number.as_u64() {
+                integer as i32
+            } else {
+                number.as_f64().map_or(DEFAULT, |decimal| decimal as i32)
+            }
+        }
+        _ => DEFAULT,
+    })
 }
 impl Default for Particle {
     fn default() -> Self {

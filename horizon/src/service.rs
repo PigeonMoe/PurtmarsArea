@@ -603,7 +603,7 @@ impl Service {
             .values()
             .filter(|a| a.is_owner(actor.uuid, &actor.name))
             .count();
-        if !actor.admin(&config.settings) && owned >= config.settings.area_limit {
+        if !actor.admin(&config.settings) && owned >= config.settings.area_limit.max(0) as usize {
             return Err("领地数量达到上限".into());
         }
         let mut area = Area::new(
@@ -773,7 +773,7 @@ impl Service {
             if area.is_owner(uuid, &name) || area.member(uuid, &name).is_some() {
                 return Err("该玩家已是领地主人或成员".into());
             }
-            if area.members.len() >= config.settings.member_limit {
+            if area.members.len() >= config.settings.member_limit.max(0) as usize {
                 return Err("成员达到上限".into());
             }
             area.members.insert(

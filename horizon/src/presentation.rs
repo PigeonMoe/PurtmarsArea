@@ -97,7 +97,7 @@ pub fn boundary_points<'a>(
 ) -> Vec<[f64; 3]> {
     let range = config.range.clamp(1.0, 128.0);
     let distance = config.distance.max(0.5);
-    let budget = config.budget.min(2000);
+    let budget = config.budget.clamp(0, 2000) as usize;
     let within = |pos: [f64; 3], radius: f64| {
         pos.into_iter()
             .zip(viewer)

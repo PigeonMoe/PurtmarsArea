@@ -2639,6 +2639,53 @@ fn boundary_particle_reload_keeps_healthy_seconds_and_restart_resets_them() {
 }
 
 #[test]
+fn paper_numeric_settings_keep_valid_claims_available_and_enforce_signed_limits() {
+    let data = tempfile::tempdir().unwrap();
+    let config = data.path().join("config.yml");
+    let mut service = Service::default();
+    service.start(data.path().into());
+    let original = fs::read_to_string(&config).unwrap();
+    let claim = area(12, [0, 64, 0], 4);
+    let volume = claim.volumes[0].clone();
+    let id = claim.id;
+    service.index.add(claim).unwrap();
+    service.store.as_ref().unwrap().save(&service.index).unwrap();
+    service.remember(GUEST, "Guest").unwrap();
+    let user = Actor {
+        uuid: OWNER,
+        name: "Owner".into(),
+        operator: false,
+    };
+    let customized = original
+        .replace("MemberInputTimeout: 60", "MemberInputTimeout: -9")
+        .replace("AreaLimit: 10", "AreaLimit: -1")
+        .replace("MemberLimit: 100", "MemberLimit: 4294967296")
+        .replace("Period: 2", "Period: 3.75")
+        .replace("Budget: 500", "Budget: -5")
+        .replace("MaxSideLength: 256", "MaxSideLength: '12'");
+    fs::write(&config, customized).unwrap();
+    service.reload(|_| Ok(())).unwrap();
+    let settings = &service.ready().unwrap().settings;
+    assert_eq!(settings.max_side_length, 256);
+    assert_eq!(settings.particle.period, 3);
+    assert_eq!(settings.member_input_timeout.clamp(5, 300), 5);
+    let particles = crate::presentation::boundary_points(
+        std::iter::once(&volume),
+        [0.0, 64.0, 0.0],
+        &settings.particle,
+    );
+    assert!(particles.is_empty());
+    assert_eq!(
+        service
+            .validate_create(&user, "minecraft:overworld", [64, 64, 0], "starter", -64..320)
+            .unwrap_err(),
+        "领地数量达到上限",
+    );
+    assert_eq!(service.add_member(id, &user, "Guest").unwrap_err(), "成员达到上限");
+    assert!(service.index.areas[&id].members.is_empty());
+}
+
+#[test]
 fn boundary_particles_keep_paper_edges_range_and_budget() {
     let v = Volume::sized([0, 64, 0], [8; 3], "0".into()).unwrap();
     let settings = crate::store::Particle {

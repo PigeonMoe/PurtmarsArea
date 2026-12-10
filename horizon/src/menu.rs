@@ -738,7 +738,7 @@ fn begin_member_input(
         if !actor.manages(settings, record) {
             return Err("只有领地主人或管理员可以管理".into());
         }
-        let seconds = settings.member_input_timeout.clamp(5, 300);
+        let seconds = settings.member_input_timeout.clamp(5, 300) as u64;
         let session = MemberInput {
             area,
             standing_in: service.at(&dimension, pos).map(|area| area.id),
