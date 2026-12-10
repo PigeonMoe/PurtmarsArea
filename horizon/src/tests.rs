@@ -978,6 +978,50 @@ fn paper_block_clicks_use_the_classification_before_inventory_opening() {
 }
 
 #[test]
+fn only_a_double_chest_menu_checks_the_connected_half_across_a_claim_boundary() {
+    use crate::chest_partner;
+    let left = [15, 64, 0];
+    for (facing, right) in [
+        ("north", [16, 64, 0]),
+        ("south", [14, 64, 0]),
+        ("east", [15, 64, 1]),
+        ("west", [15, 64, -1]),
+    ] {
+        for block in [
+            "minecraft:chest",
+            "minecraft:trapped_chest",
+            "minecraft:waxed_oxidized_copper_chest",
+        ] {
+            let mut blocks = BTreeMap::from([
+                (left, (block, "left", facing)),
+                (right, (block, "right", facing)),
+            ]);
+            let partner = |pos, blocks: &BTreeMap<_, _>| {
+                chest_partner("minecraft:generic_9x6", pos, |p| {
+                    let &(name, side, facing): &(&str, _, _) = blocks.get(&p)?;
+                    Some((name.to_owned(), side, facing))
+                })
+            };
+            assert_eq!(partner(left, &blocks), Some(right));
+            assert_eq!(partner(right, &blocks), Some(left));
+            for half in [
+                (block, "single", facing),
+                (block, "left", facing),
+                (block, "right", "up"),
+                ("minecraft:ender_chest", "right", facing),
+            ] {
+                blocks.insert(right, half);
+                assert_eq!(partner(left, &blocks), None);
+            }
+        }
+    }
+    assert_eq!(
+        chest_partner("minecraft:generic_9x3", left, |_| panic!("single inventory")),
+        None,
+    );
+}
+
+#[test]
 fn workbench_protects_the_dispenser_selected_by_the_actual_horizontal_structure() {
     use crate::slimefun_workbench_dispenser;
     const WORKBENCH: [i32; 3] = [3, 64, 0];

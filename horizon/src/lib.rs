@@ -544,14 +544,18 @@ impl Hooks for Mod {
             "minecraft:merchant" => Flag::Trade,
             _ => Flag::Container,
         };
-        let paired = if flag == Flag::Container && event.kind != "minecraft:horse_inventory" {
-            chest_partner(host, dimension, pos)
-        } else {
-            None
-        };
         if self.check(host, player, dimension, pos, flag) == Flow::Cancel {
             return Flow::Cancel;
         }
+        let states = host.block_states();
+        let paired = chest_partner(event.kind, pos, |at| {
+            let state = host.level(dimension)?.block_state(host, at)?;
+            Some((
+                state.block().id(host),
+                state.property(&states, "type").ok().flatten()?,
+                state.property(&states, "facing").ok().flatten()?,
+            ))
+        });
         paired.map_or(Flow::Continue, |other| {
             self.check(host, player, dimension, other, flag)
         })
@@ -1936,20 +1940,27 @@ fn modifies_block(host: &dyn ServerHost, item: &str) -> bool {
         )
 }
 
-fn chest_partner(host: &dyn ServerHost, dimension: &str, pos: Point) -> Option<Point> {
-    let level = host.level(dimension)?;
-    let state = level.block_state(host, pos)?;
-    let block = state.block().id(host);
-    if !block.ends_with("chest") || block.ends_with("ender_chest") {
+fn chest_partner<'a>(
+    menu: &str,
+    pos: Point,
+    at: impl Fn(Point) -> Option<(String, &'a str, &'a str)>,
+) -> Option<Point> {
+    // For a chest block, the host sends six rows when it combines the inventories.
+    if menu != "minecraft:generic_9x6" {
         return None;
     }
-    let metadata = host.block_states();
-    let sign = match state.property(&metadata, "type").ok().flatten()? {
-        "left" => 1,
-        "right" => -1,
+    let (block, half, facing) = at(pos)?;
+    if !matches!(block.as_str(), "minecraft:chest" | "minecraft:trapped_chest")
+        && !block.ends_with("copper_chest")
+    {
+        return None;
+    }
+    let (sign, other_half) = match half {
+        "left" => (1, "right"),
+        "right" => (-1, "left"),
         _ => return None,
     };
-    let [dx, dz] = match state.property(&metadata, "facing").ok().flatten()? {
+    let [dx, dz] = match facing {
         "north" => [sign, 0],
         "east" => [0, sign],
         "south" => [-sign, 0],
@@ -1957,5 +1968,5 @@ fn chest_partner(host: &dyn ServerHost, dimension: &str, pos: Point) -> Option<P
         _ => return None,
     };
     let partner = [pos[0] + dx, pos[1], pos[2] + dz];
-    (level.block_state(host, partner)?.block() == state.block()).then_some(partner)
+    (at(partner)? == (block, other_half, facing)).then_some(partner)
 }
