@@ -364,20 +364,9 @@ pub fn open(
                     .iter()
                     .zip(area.members.iter().skip(page * MEMBER_SLOTS.len()))
                 {
-                    let label = format!("&f{}", member.name);
-                    let head = icon(host, "player_head", &label, &["&7点击修改独立权限"]).map(
-                        |mut head| {
-                            let profile = Tag::Compound(
-                                [("name".into(), Tag::String(member.name.as_str().into()))].into(),
-                            );
-                            let _ = head
-                                .apply_components(&[("minecraft:profile".into(), profile)].into());
-                            head
-                        },
-                    );
                     view.button(
                         slot,
-                        head,
+                        member_head(host, &service, &member.name),
                         Action::Open(Page::Rules {
                             area: id,
                             member: Some(key.clone()),
@@ -869,6 +858,16 @@ fn clamp_page(page: usize, count: usize, capacity: usize) -> usize {
     page.min(count.saturating_sub(1) / capacity)
 }
 
+fn member_head(host: &dyn ServerHost, service: &Service, name: &str) -> Option<ItemStack> {
+    let mut head = icon(host, "player_head", &format!("&f{name}"), &["&7点击修改独立权限"])?;
+    // Paper assigns an owning player only when the displayed name is cached.
+    if let Some((uuid, _)) = service.known_players.get(&name.to_ascii_lowercase()) {
+        let profile = Tag::compound([("id", Tag::String(uuid.to_string().as_str().into()))]);
+        head.apply_components(&[("minecraft:profile".into(), profile)].into()).ok()?;
+    }
+    Some(head)
+}
+
 fn icon(host: &dyn ServerHost, material: &str, name: &str, lore: &[&str]) -> Option<ItemStack> {
     let id = Identifier::from_parts("minecraft", material).ok()?;
     let mut stack = ItemStack::new(host.item_key(&id)?, 1)?;
@@ -891,6 +890,37 @@ fn icon(host: &dyn ServerHost, material: &str, name: &str, lore: &[&str]) -> Opt
 mod tests {
     use super::*;
     use mod_api::{prelude::ItemsHost, testing::FakeHost};
+
+    #[test]
+    fn member_head_uses_the_cached_identity_for_the_displayed_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut service = Service::default();
+        service.start(directory.path().into());
+        let uuid = Uuid::from_u128(0xeba8_a277_7d55_40fd_b037_1f28_8e75_a459);
+        let mut host = FakeHost::new();
+        host.registries
+            .resolve_items([Identifier::parse("minecraft:player_head").unwrap()])
+            .unwrap();
+        let profile = |service: &Service, name| {
+            let head = member_head(&host, service, name).unwrap();
+            let data = head.components().unwrap().as_nbt();
+            assert_eq!(
+                data.get(&"minecraft:custom_name".into()),
+                Some(&cores::text(&format!("&f{name}"))),
+            );
+            data.get(&"minecraft:profile".into()).cloned()
+        };
+        assert_eq!(profile(&service, "FormerName"), None);
+        service.remember(uuid, "FormerName").unwrap();
+        let expected = Some(Tag::compound([(
+            "id",
+            Tag::String("eba8a277-7d55-40fd-b037-1f288e75a459".into()),
+        )]));
+        assert_eq!(profile(&service, "formerNAME"), expected);
+        service.remember(uuid, "NewName").unwrap();
+        assert_eq!(profile(&service, "FormerName"), None);
+        assert_eq!(profile(&service, "NewName"), expected);
+    }
 
     #[test]
     fn paper_area_order_spans_the_real_45_slot_list() {
