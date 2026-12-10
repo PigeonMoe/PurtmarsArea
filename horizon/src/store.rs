@@ -110,10 +110,19 @@ impl Default for Particle {
 
 impl Settings {
     pub fn permission(&self, uuid: Uuid, node: &str, default: bool) -> bool {
-        self.permission_nodes
-            .get(&uuid)
-            .and_then(|nodes| nodes.get(node))
+        let Some(nodes) = self.permission_nodes.get(&uuid) else {
+            return default;
+        };
+        let canonical = node.to_lowercase();
+        nodes
+            .get(&canonical)
             .copied()
+            .or_else(|| {
+                nodes.iter()
+                    .filter(|(key, _)| key.to_lowercase() == canonical)
+                    .map(|(_, &value)| value)
+                    .reduce(|left, right| left && right)
+            })
             .unwrap_or(default)
     }
 

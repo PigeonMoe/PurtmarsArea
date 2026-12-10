@@ -6,6 +6,7 @@ mod commands;
 mod cores;
 mod menu;
 mod model;
+mod permissions;
 mod presentation;
 mod service;
 mod store;
@@ -53,6 +54,14 @@ impl Hooks for Mod {
             context.mods().get("slimefun").is_some(),
             std::sync::atomic::Ordering::Relaxed,
         );
+    }
+
+    fn permission_gather_nodes(
+        &self,
+        host: &dyn ServerHost,
+        event: &mut mod_api::PermissionGatherNodesEvent<'_>,
+    ) {
+        permissions::register(self, host, event.nodes);
     }
 
     fn server_started(&self, host: &mut dyn ServerHost, event: &mut ServerStartedEvent) {
@@ -135,10 +144,10 @@ impl Hooks for Mod {
 
     fn player_command_literals_sent(
         &self,
-        _: &mut dyn ServerHost,
+        host: &mut dyn ServerHost,
         event: &mut mod_api::PlayerCommandLiteralsSentEvent<'_>,
     ) {
-        commands::hide_literals(self, event);
+        commands::hide_literals(host, event);
     }
 
     fn tab_complete(&self, host: &mut dyn ServerHost, event: &mut mod_api::TabCompleteEvent<'_>) {
@@ -257,7 +266,7 @@ impl Hooks for Mod {
                 return Flow::Cancel;
             }
             let (Some(actor), Some(shape)) = (
-                actor(host, player),
+                permissions::creation_actor(self, host, player, dimension),
                 player
                     .level(host)
                     .and_then(|level| level.dimension_shape(host)),
@@ -869,6 +878,7 @@ impl Hooks for Mod {
             uuid: Uuid::from_u128(uuid),
             name: event.name.to_owned(),
             operator: event.permission_level > 0,
+            named: Default::default(),
         });
         flow(
             self.service()
@@ -885,6 +895,7 @@ impl Hooks for Mod {
             uuid: Uuid::from_u128(uuid),
             name: event.name.to_owned(),
             operator: event.permission_level > 0,
+            named: Default::default(),
         });
         flow(self.service().blocks_physical_trigger(
             event.dimension,
@@ -973,6 +984,7 @@ impl Hooks for Mod {
             uuid: Uuid::from_u128(uuid),
             name: event.name.to_owned(),
             operator: event.permission_level > 0,
+            named: Default::default(),
         });
         flow(self.service().blocks_growth(
             dimension_name(&event.dimension),
@@ -1252,7 +1264,8 @@ impl Hooks for Mod {
         let Some(pos) = host.entity(target_id).and_then(|entity| entity.block_position(host)) else {
             return Flow::Continue;
         };
-        let owner = player_entity(host, event.owner).and_then(|player| actor(host, player));
+        let owner = player_entity(host, event.owner)
+            .and_then(|player| permissions::bypass_actor(host, player));
         let flag = combat::target_flag(event.entity_kind, living);
         let mut service = self.service();
         if service.store.is_none() {
@@ -1496,7 +1509,7 @@ impl Mod {
         pos: Point,
         old_state: mod_api::BlockState,
     ) -> Result<(), String> {
-        let actor = actor(host, player).ok_or("无法读取玩家身份")?;
+        let actor = permissions::admin_actor(host, player).ok_or("无法读取玩家身份")?;
         let level = player.level(host).ok_or("无法读取当前维度")?;
         let drop = {
             let service = self.service();
@@ -1625,7 +1638,10 @@ impl Mod {
         pos: Point,
         flag: Flag,
     ) -> Flow {
-        let Some(actor) = actor(host, player) else {
+        if self.service().store.is_none() {
+            return Flow::Continue;
+        }
+        let Some(actor) = permissions::bypass_actor(host, player) else {
             return Flow::Continue;
         };
         let notice = {
@@ -1672,6 +1688,7 @@ fn actor(host: &dyn mod_api::Host, player: PlayerRef) -> Option<Actor> {
         uuid: Uuid::from_u128(player.uuid()),
         name: player.name(host)?,
         operator: player.permission_level(host).is_some_and(|level| level > 0),
+        named: Default::default(),
     })
 }
 

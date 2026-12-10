@@ -67,7 +67,7 @@ cargo test --locked
 
 旧 Paper `areas.yml` 支持 schema 2/3。原始 `save/<世界名>.yml` 可放在 `legacy-save` 并执行 `/pa import`。同一存档避免两个引擎同时写入。旧玩家缓存中的名称只有同时存在相应 UUID 的玩家存档时才用于导入；其余仅含名称的记录在玩家以匹配名称进入时绑定 UUID。此后改名仍按 UUID 匹配，已知名称与 UUID 保存在 `known-players.yml`。读取失败会锁定插件已接管的保护路径，保留源文件。领地写入使用同目录原子替换，并留一份上一快照。
 
-`Settings.PermissionNodes` 按玩家 UUID 设置 Paper 权限节点。管理和保护绕过分别默认继承 Horizon 的 OP 状态，普通玩家默认可以创建领地，按世界绕过放置限制默认关闭。以下配置授予一名玩家管理权限和下界创建资格，同时继续对该玩家执行领地保护规则。
+`Settings.PermissionNodes` 按玩家 UUID 设置 Paper 权限节点。管理和保护绕过分别默认继承 Horizon 的 OP 状态，普通玩家默认可以创建领地，未配置的按世界绕过权限按 Paper 规则继承 OP。权限节点使用小写，旧配置的混合大小写键仍可识别。同一 UUID 同时包含小写键和旧拼写时使用小写键。以下配置授予一名玩家管理权限和下界创建资格，同时继续对该玩家执行领地保护规则。
 
 ```yaml
 Settings:
@@ -78,6 +78,10 @@ Settings:
       PurtmarsArea.create: true
       PurtmarsArea.bypass.world_nether: true
 ```
+
+专用服可在 `server.toml` 的 `[permissions]` 中选择服务端命名权限策略。当前行为读取该策略的授权结果，`Settings.PermissionNodes` 由内置默认策略应用，也可由自定义策略显式调用。修改现有节点的 UUID 配置可用 `/pa reload` 生效。新增世界权限节点或世界别名需重启以重新收集节点。
+
+引擎按构建该玩家命令树时的管理权限过滤管理命令。补全和执行每次查询当前权限。持有服务端宿主的在线玩家保护、核心创建和管理菜单使用所选策略。耕地践踏、物理红石、活塞以及仅提供基础宿主的保护回调继续使用已有的事件身份与配置。
 
 在使用 PigeonMoe Horizon Panel 时，可将 `panel-plugins/purtmarsarea.toml` 复制到服务目录的 `panel-plugins/`。页面在运行时确认插件已加载后提供状态、拦截计数和最近爆炸记录。
 

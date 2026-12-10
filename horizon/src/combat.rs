@@ -94,6 +94,7 @@ pub fn denies_entity_damage(
         uuid: Uuid::from_u128(player.uuid),
         name: player.name.clone(),
         operator: player.permission > 0,
+        named: Default::default(),
     };
     let denied = !service.allowed(&actor, dimension, pos, flag);
     if denied {

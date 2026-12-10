@@ -197,6 +197,7 @@ fn bad_materials_lock_reload_and_an_old_marked_stack_places_after_the_config_cha
         uuid: Uuid::from_u128(1),
         name: "Owner".into(),
         operator: false,
+        named: Default::default(),
     };
     let pos = [1, 70, 2];
     let dimension = "minecraft:overworld";

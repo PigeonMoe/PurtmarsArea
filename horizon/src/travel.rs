@@ -447,11 +447,13 @@ mod tests {
             uuid: Uuid::from_u128(1),
             name: "Owner".into(),
             operator: false,
+            named: Default::default(),
         };
         let guest = Actor {
             uuid: Uuid::from_u128(2),
             name: "Guest".into(),
             operator: true,
+            named: Default::default(),
         };
         let mut area = claim(&owner);
         let settings = Settings::default();
@@ -513,6 +515,7 @@ mod tests {
             uuid: Uuid::from_u128(1),
             name: "Owner".into(),
             operator: false,
+            named: Default::default(),
         };
         let slots = &mut host.join(owner.uuid.as_u128(), 1).slots;
         slots.insert(0, named_paper);

@@ -17,6 +17,8 @@ pub struct Actor {
     pub uuid: Uuid,
     pub name: String,
     pub operator: bool,
+    // Read-only authority is present only on supported server hooks. An explicit denial stays denied.
+    pub named: crate::permissions::Resolved,
 }
 
 #[derive(Clone, Copy)]
@@ -28,7 +30,9 @@ pub struct Expansion {
 
 impl Actor {
     pub fn admin(&self, settings: &Settings) -> bool {
-        settings.permission(self.uuid, "PurtmarsArea.command.admin", self.operator)
+        self.named.admin.unwrap_or_else(|| {
+            settings.permission(self.uuid, crate::permissions::ADMIN, self.operator)
+        })
     }
 
     pub fn manages(&self, settings: &Settings, area: &Area) -> bool {
@@ -260,10 +264,11 @@ impl Service {
         let Ok(config) = self.ready() else {
             return false;
         };
-        if config
-            .settings
-            .permission(actor.uuid, "PurtmarsArea.bypass", actor.operator)
-        {
+        if actor.named.bypass.unwrap_or_else(|| {
+            config
+                .settings
+                .permission(actor.uuid, crate::permissions::BYPASS, actor.operator)
+        }) {
             return true;
         }
         self.at(dimension, pos).map_or_else(
@@ -306,6 +311,7 @@ impl Service {
             uuid,
             name: name.unwrap_or_default().to_owned(),
             operator,
+            named: Default::default(),
         };
         self.core(dimension, pos).is_none() && self.allowed(&actor, dimension, pos, Flag::Build)
     }
@@ -574,20 +580,29 @@ impl Service {
     ) -> Result<Area, String> {
         let config = self.ready()?;
         let world = self.world(dimension);
-        if !config
-            .settings
-            .permission(actor.uuid, "PurtmarsArea.create", true)
-        {
+        let can_create = actor.named.create.unwrap_or_else(|| {
+            config.settings.permission(actor.uuid, crate::permissions::CREATE, true)
+        });
+        if !can_create {
             return Err("没有创建领地的权限".into());
         }
-        if !config.settings.enable_world.contains(world)
-            && !config.settings.permission(
-                actor.uuid,
-                &format!("PurtmarsArea.bypass.{world}"),
-                false,
-            )
-        {
-            return Err("该世界不允许放置领地核心".into());
+        if !config.settings.enable_world.contains(world) {
+            let allowed = if actor.named.create.is_some() {
+                actor
+                    .named
+                    .world
+                    .as_ref()
+                    .is_some_and(|(queried, allowed)| queried == world && *allowed)
+            } else {
+                config.settings.permission(
+                    actor.uuid,
+                    &crate::permissions::world_node(world),
+                    actor.operator,
+                )
+            };
+            if !allowed {
+                return Err("该世界不允许放置领地核心".into());
+            }
         }
         let core = config.cores.get(id).ok_or("未知核心编号")?;
         let volume = core.volume(id, pos, &config.settings)?;

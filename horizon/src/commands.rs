@@ -1,8 +1,9 @@
 use crate::{
     Mod, actor, block_position, cores, message,
     model::Flag,
+    permissions,
     presentation::colored,
-    service::{Actor, Service, manager_area},
+    service::{Service, manager_area},
 };
 use mod_api::{
     Command, CommandArgumentError, CommandArgumentKind, CommandArgumentType, CommandArgumentValue,
@@ -77,20 +78,8 @@ pub fn register(commands: &mut Vec<Command>) {
     }
 }
 
-fn player_admin(service: &Service, actor: &Actor) -> bool {
-    service
-        .config
-        .as_ref()
-        .map_or(actor.operator, |config| actor.admin(&config.settings))
-}
-
-pub fn hide_literals(modification: &Mod, event: &mut PlayerCommandLiteralsSentEvent<'_>) {
-    let actor = Actor {
-        uuid: uuid::Uuid::from_u128(event.player),
-        name: event.name.to_owned(),
-        operator: event.permission > 0,
-    };
-    let admin = player_admin(&modification.service(), &actor);
+pub fn hide_literals(host: &dyn ServerHost, event: &mut PlayerCommandLiteralsSentEvent<'_>) {
+    let admin = permissions::command_tree_admin(host, event.player, event.permission);
     for root in ROOTS {
         for hidden in RETIRED_OCCUPATION_COMMANDS {
             event.hidden_literals.push(format!("{root} {hidden}"));
@@ -125,11 +114,11 @@ pub fn complete(modification: &Mod, host: &dyn ServerHost, event: &mut TabComple
     let Some(player) = host.player(event.player) else {
         return;
     };
-    let Some(actor) = actor(host, player) else {
+    let Some(actor) = permissions::admin_actor(host, player) else {
         return;
     };
+    let admin = actor.named.admin == Some(true);
     let service = modification.service();
-    let admin = player_admin(&service, &actor);
     let Some(subcommand) = words.next().map(str::to_ascii_lowercase) else {
         event
             .suggestions
@@ -204,13 +193,17 @@ pub fn run(
     if RETIRED_OCCUPATION_COMMANDS.contains(&subcommand) {
         return Err("占领提示采用固定样式，自动显示实际领地主人".into());
     }
-    let mut service = modification.service();
-    let admin = match *event.source {
+    let (player_actor, admin) = match *event.source {
         CommandSource::Player { player, .. } => {
-            actor(host, player).is_some_and(|actor| player_admin(&service, &actor))
+            let actor = permissions::admin_actor(host, player);
+            let admin = actor
+                .as_ref()
+                .is_some_and(|actor| actor.named.admin == Some(true));
+            (actor, admin)
         }
-        _ => event.source.permission().level() > 0,
+        _ => (None, event.source.permission().level() > 0),
     };
+    let mut service = modification.service();
     if ADMIN.contains(&subcommand) && !admin {
         return Err("需要管理员权限".into());
     }
@@ -330,7 +323,7 @@ pub fn run(
             let CommandSource::Player { player, .. } = *event.source else {
                 return Err("该命令只能由玩家执行".into());
             };
-            let actor = actor(host, player).ok_or("无法读取玩家身份")?;
+            let actor = player_actor.as_ref().ok_or("无法读取玩家身份")?;
             let dimension = player.dimension(host).ok_or("无法读取当前维度")?;
             let pos = player
                 .entity()
@@ -394,13 +387,13 @@ pub fn run(
                     {
                         service.remember(uuid::Uuid::from_u128(member.uuid()), &member_name)?;
                     }
-                    service.add_member(area_id, &actor, name)?;
+                    service.add_member(area_id, actor, name)?;
                     "成员已更新".into()
                 }
                 "remove" => {
                     let name = string(command, "member").ok_or("缺少玩家名称")?;
                     service.change(|index, config| {
-                        let area = manager_area(index, area_id, &actor, &config.settings)?;
+                        let area = manager_area(index, area_id, actor, &config.settings)?;
                         let key = Service::member_key(area, name)?;
                         area.members.shift_remove(&key);
                         Ok(())
@@ -425,7 +418,7 @@ pub fn run(
                         _ => return Err("权限值只能为 true 或 false".into()),
                     };
                     service.change(|index, config| {
-                        let area = manager_area(index, area_id, &actor, &config.settings)?;
+                        let area = manager_area(index, area_id, actor, &config.settings)?;
                         if let Some(name) = member {
                             let key = Service::member_key(area, name)?;
                             area.members
@@ -449,7 +442,7 @@ pub fn run(
                         return Err("内容过长".into());
                     }
                     service.change(|index, config| {
-                        manager_area(index, area_id, &actor, &config.settings)?.name = name.into();
+                        manager_area(index, area_id, actor, &config.settings)?.name = name.into();
                         Ok(())
                     })?;
                     "领地名称已更新".into()

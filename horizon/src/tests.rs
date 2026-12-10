@@ -117,10 +117,11 @@ fn paper_admin_diagnostics_show_localized_counters_and_recent_explosions() {
 mod entity_interaction_host {
     use mod_api::{
         Backend, BackendMut, BackendMutRef, BackendRef, EntityRef, Host, Identifier, LivingRef,
+        PermissionContexts, PermissionKey, PermissionQueryError, PermissionTarget, PermissionValue,
         PlayerRef, Players, ServerHost, Text, TextFormError,
         prelude::{
             ConfigHost, EntitiesBackend, EntitiesHost, LivingHost, PlayersBackend,
-            PlayersBackendMut, PlayersClientBackend, PlayersHost, ServicesServerHost,
+            PlayersBackendMut, PlayersClientBackend, PlayersHost, PlayersServerHost, ServicesServerHost,
         },
         testing::FakeHost,
     };
@@ -130,6 +131,7 @@ mod entity_interaction_host {
     pub(super) struct TestHost {
         pub(super) fake: FakeHost,
         pub(super) position: [f64; 3],
+        pub(super) permissions: Option<Box<dyn mod_api::__private::ServerPermissions>>,
     }
 
     impl Host for TestHost {
@@ -210,7 +212,20 @@ mod entity_interaction_host {
             self
         }
     }
-    mod_api::impl_server_host_areas!(TestHost, except(services));
+    impl PlayersServerHost for TestHost {
+        fn permission_value(
+            &self,
+            node: &PermissionKey,
+            target: PermissionTarget,
+            contexts: &PermissionContexts,
+        ) -> Result<PermissionValue, PermissionQueryError> {
+            if let Some(permissions) = &self.permissions {
+                return permissions.query(self, node, target, contexts);
+            }
+            Ok(PermissionValue::Bool(node.name == crate::permissions::CREATE))
+        }
+    }
+    mod_api::impl_server_host_areas!(TestHost, except(players, services));
     impl BackendMut for TestHost {}
     impl PlayersBackendMut for TestHost {
         fn player_tell(&mut self, _: PlayerRef, _: Text) -> Result<bool, TextFormError> {
@@ -240,6 +255,7 @@ fn armor_stand_equipment_checks_the_stands_latest_position_and_container_permiss
     let mut host = TestHost {
         fake: FakeHost::new(),
         position: [5.0, 64.0, 0.0],
+        permissions: None,
     };
     host.fake.join(OWNER.as_u128(), 11).name = "Owner".into();
     host.fake.join(GUEST.as_u128(), 12).name = "Guest".into();
@@ -501,6 +517,7 @@ fn mob_swings_reach_damage_without_reporting_a_denial_at_click_time() {
     let mut host = TestHost {
         fake: FakeHost::new(),
         position: [0.0, 64.0, 0.0],
+        permissions: None,
     };
     host.fake.join(GUEST.as_u128(), 22).name = "Guest".into();
     host.fake.players.acting = Some(GUEST.as_u128());
@@ -547,6 +564,7 @@ fn armor_stand_swings_report_only_damage_reaching_the_damage_hook() {
     let mut host = TestHost {
         fake: FakeHost::new(),
         position: inside,
+        permissions: None,
     };
     host.fake.join(GUEST.as_u128(), 22).name = "Guest".into();
     host.fake.players.acting = Some(GUEST.as_u128());
@@ -659,11 +677,13 @@ fn growth_filters_the_structure_boundary_and_then_the_fertilizer_actor() {
         uuid: OWNER,
         name: "Owner".into(),
         operator: false,
+        named: Default::default(),
     };
     let guest = Actor {
         uuid: GUEST,
         name: "Guest".into(),
         operator: false,
+        named: Default::default(),
     };
     assert!(service.blocks_growth(world, outside, inside, true, false, None));
     assert!(!service.blocks_growth(world, inside, [2, 64, 0], true, false, None));
@@ -736,6 +756,7 @@ fn a_vehicle_boundary_checks_each_players_access_to_the_destination() {
             uuid: GUEST,
             name: "Guest".into(),
             operator: false,
+            named: Default::default(),
         })
     };
     let owner = || {
@@ -743,6 +764,7 @@ fn a_vehicle_boundary_checks_each_players_access_to_the_destination() {
             uuid: OWNER,
             name: "Owner".into(),
             operator: false,
+            named: Default::default(),
         })
     };
     assert!(!service.blocks_ridden_vehicle(dim, [-5, 64, 0], [-4, 64, 0], owner));
@@ -787,6 +809,7 @@ fn physical_redstone_uses_player_interaction_or_natural_build_permission() {
         uuid: GUEST,
         name: "Guest".into(),
         operator: false,
+        named: Default::default(),
     };
     let dim = "minecraft:overworld";
     let plate = [1, 64, 0];
@@ -908,11 +931,13 @@ fn standing_on_dripleaf_requires_build_and_preserves_a_core_even_for_its_owner()
         uuid: OWNER,
         name: "Owner".into(),
         operator: false,
+        named: Default::default(),
     };
     let guest = Actor {
         uuid: GUEST,
         name: "Guest".into(),
         operator: false,
+        named: Default::default(),
     };
     let dim = "minecraft:overworld";
     let leaf = [1, 64, 0];
@@ -1051,6 +1076,7 @@ fn workbench_protects_the_dispenser_selected_by_the_actual_horizontal_structure(
         uuid: GUEST,
         name: "Guest".into(),
         operator: false,
+        named: Default::default(),
     };
     let dim = "minecraft:overworld";
     assert_eq!(selected(&blocks), Some(east));
@@ -1367,6 +1393,7 @@ fn corrupt_record_prevents_load_and_preserves_original() {
         uuid: GUEST,
         name: "Guest".into(),
         operator: false,
+        named: Default::default(),
     };
     assert!(!service.allowed(&guest, "minecraft:overworld", [0, 64, 0], Flag::Build));
     assert_eq!(
@@ -1501,6 +1528,7 @@ fn info_lists_members_in_insertion_order_after_deletion_and_a_save_reload() {
     let mut host = TestHost {
         fake: FakeHost::new(),
         position: [0.0, 64.0, 0.0],
+        permissions: None,
     };
     host.fake.join(GUEST.as_u128(), 22).name = "Guest".into();
     let player = mod_api::prelude::PlayersHost::player(&host, GUEST.as_u128()).unwrap();
@@ -1558,6 +1586,7 @@ fn paper_management_commands_match_feedback_and_persist_the_edit() {
     let mut host = TestHost {
         fake: FakeHost::new(),
         position: [0.0, 64.0, 0.0],
+        permissions: None,
     };
     host.fake.join(OWNER.as_u128(), 11).name = "Owner".into();
     host.fake.join(GUEST.as_u128(), 12).name = "Guest".into();
@@ -1790,6 +1819,7 @@ fn retired_occupation_messages_do_not_require_a_player_healthy_store_or_claim() 
     let mut host = TestHost {
         fake: FakeHost::new(),
         position: [0.0, 64.0, 0.0],
+        permissions: None,
     };
     host.fake.join(GUEST.as_u128(), 12).name = "Guest".into();
     let guest = CommandSource::Player {
@@ -2253,6 +2283,7 @@ fn core_creation_enforces_world_height_limits_and_overlap() {
         uuid: OWNER,
         name: "Owner".into(),
         operator: false,
+        named: Default::default(),
     };
     assert!(
         service
@@ -2432,6 +2463,7 @@ fn paper_area_order_reindexes_only_on_paper_core_removal() {
         uuid: OWNER,
         name: "Owner".into(),
         operator: false,
+        named: Default::default(),
     };
     let selection = crate::service::Expansion {
         area: OWNER,
@@ -2504,6 +2536,7 @@ fn permission_nodes_separate_admin_bypass_and_world_placement() {
         uuid: GUEST,
         name: "Guest".into(),
         operator: false,
+        named: Default::default(),
     };
     let settings = &mut service.config.as_mut().unwrap().settings;
     settings.permission_nodes.insert(
@@ -2655,6 +2688,7 @@ fn paper_numeric_settings_keep_valid_claims_available_and_enforce_signed_limits(
         uuid: OWNER,
         name: "Owner".into(),
         operator: false,
+        named: Default::default(),
     };
     let customized = original
         .replace("MemberInputTimeout: 60", "MemberInputTimeout: -9")
@@ -2704,4 +2738,246 @@ fn boundary_particles_keep_paper_edges_range_and_budget() {
     );
     let tall = Volume::new([0, 64, 0], [-2, -64, -2], [1, 319, 1], "starter".into()).unwrap();
     assert!(!crate::presentation::boundary_points([&tall].into_iter(), [0.0, 300.0, 0.0], &settings).is_empty());
+}
+
+#[test]
+fn named_policy_controls_the_command_tree_execution_protection_and_creation() {
+    use crate::permissions::{self, ADMIN, BYPASS, CREATE};
+    use entity_interaction_host::TestHost;
+    use mod_api::{
+        __private::permission_service::{
+            PermissionDefinition, PermissionHandler, PermissionQuery, PermissionService,
+        },
+        CommandInvocation, CommandSource, DimensionKey, PermissionLevel, PermissionValue,
+        PlayerCommandLiteralsSentEvent, RunModCommandEvent, Suggestion, TabCompleteEvent,
+        prelude::PlayersHost,
+        testing::FakeHost,
+    };
+
+    struct Policy;
+    impl PermissionHandler for Policy {
+        fn resolve(
+            &self,
+            node: &PermissionDefinition,
+            query: &PermissionQuery<'_>,
+        ) -> Result<PermissionValue, String> {
+            let guest = query.uuid == GUEST.as_u128();
+            match node.key().name.as_str() {
+                ADMIN if guest => Err("configured policy refused to answer".into()),
+                BYPASS => Ok(PermissionValue::Bool(guest)),
+                CREATE => Ok(PermissionValue::Bool(!guest)),
+                "purtmarsarea.bypass.world_nether" => Ok(PermissionValue::Bool(true)),
+                _ => node.resolve_default(query),
+            }
+        }
+    }
+
+    fn attach(host: &mut TestHost, plugin: &crate::Mod, policy: Option<&str>) {
+        let mut permissions = PermissionService::default();
+        let mut declarations = Vec::new();
+        {
+            let service = plugin.service();
+            let settings = &service.config.as_ref().unwrap().settings;
+            permissions::register_worlds(
+                plugin,
+                settings,
+                ["minecraft:overworld", "minecraft:the_nether"],
+                &mut declarations,
+            );
+        }
+        permissions
+            .open(
+                policy,
+                |factories| {
+                    factories
+                        .register("test", "test.policy", |_| Ok(Box::new(Policy)))
+                        .map_err(|error| format!("{error:?}"))
+                },
+                |nodes| {
+                    for declared in declarations {
+                        nodes
+                            .register_wire(
+                                "purtmarsarea",
+                                declared.key,
+                                declared.contexts,
+                                move |query| {
+                                    declared.default.resolve(
+                                        query.host,
+                                        query.player,
+                                        query.uuid,
+                                        query.contexts,
+                                    )
+                                },
+                            )
+                            .map_err(|error| format!("{error:?}"))?;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        host.permissions = Some(Box::new(permissions));
+    }
+
+    fn hidden(host: &TestHost, player: u128, permission: u8) -> Vec<String> {
+        let mut literals = Vec::new();
+        crate::commands::hide_literals(
+            host,
+            &mut PlayerCommandLiteralsSentEvent {
+                player,
+                permission,
+                name: "Guest",
+                hidden_literals: &mut literals,
+            },
+        );
+        literals
+    }
+
+    fn completions(plugin: &crate::Mod, host: &TestHost) -> Vec<String> {
+        let mut suggestions = vec![
+            Suggestion::new((3, 3), "status"),
+            Suggestion::new((3, 3), "help"),
+        ];
+        crate::commands::complete(
+            plugin,
+            host,
+            &mut TabCompleteEvent {
+                player: GUEST.as_u128(),
+                name: "Guest",
+                command: "pa ",
+                range: [3, 3],
+                suggestions: &mut suggestions,
+            },
+        );
+        suggestions
+            .into_iter()
+            .map(|suggestion| suggestion.text)
+            .collect()
+    }
+
+    fn status(plugin: &crate::Mod, host: &mut TestHost) -> Result<Vec<mod_api::Text>, String> {
+        let player = host.player(GUEST.as_u128()).unwrap();
+        let source = CommandSource::Player {
+            player,
+            permission: PermissionLevel::All,
+        };
+        let command = CommandInvocation::new(
+            vec!["pa".into(), "status".into()],
+            Vec::new(),
+            DimensionKey::OVERWORLD,
+            [0.; 3],
+        );
+        crate::commands::run(
+            plugin,
+            host,
+            &RunModCommandEvent {
+                source: &source,
+                command: &command,
+                cancelled: false,
+            },
+        )
+    }
+
+    mod_api::__private::initialize().unwrap();
+    let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+    let path = tempfile::tempdir().unwrap();
+    let plugin = crate::Mod::default();
+    {
+        let mut service = plugin.service();
+        service.start(path.path().into());
+        service.index.add(area(1, [0, 64, 0], 8)).unwrap();
+        let settings = &mut service.config.as_mut().unwrap().settings;
+        settings.permission_nodes.insert(
+            GUEST,
+            BTreeMap::from([
+                ("PurtmarsArea.command.admin".into(), true),
+                ("PURTMARSAREA.BYPASS.world_NETHER".into(), true),
+            ]),
+        );
+    }
+    let mut host = TestHost {
+        fake: FakeHost::new(),
+        position: [0.0, 64.0, 0.0],
+        permissions: None,
+    };
+
+    attach(&mut host, &plugin, None);
+    assert!(!hidden(&host, 20, 4).contains(&"pa status".into()));
+    assert!(hidden(&host, 20, 0).contains(&"pa status".into()));
+    assert!(!hidden(&host, GUEST.as_u128(), 0).contains(&"pa status".into()));
+
+    host.fake.join(GUEST.as_u128(), 12).name = "Guest".into();
+    host.fake.join(OWNER.as_u128(), 11).name = "Owner".into();
+    let guest = host.player(GUEST.as_u128()).unwrap();
+    let owner = host.player(OWNER.as_u128()).unwrap();
+    assert_eq!(completions(&plugin, &host), ["status", "help"]);
+    assert!(status(&plugin, &mut host).is_ok());
+    assert_eq!(
+        plugin.check(
+            &mut host,
+            guest,
+            "minecraft:overworld",
+            [0, 64, 0],
+            Flag::Build
+        ),
+        mod_api::Flow::Cancel
+    );
+    let guest_create =
+        permissions::creation_actor(&plugin, &host, guest, "minecraft:the_nether").unwrap();
+    assert!(
+        plugin
+            .service()
+            .validate_create(
+                &guest_create,
+                "minecraft:the_nether",
+                [0, 64, 0],
+                "0",
+                0..256
+            )
+            .is_ok()
+    );
+
+    attach(&mut host, &plugin, Some("test.policy"));
+    assert!(hidden(&host, GUEST.as_u128(), 4).contains(&"pa status".into()));
+    assert_eq!(completions(&plugin, &host), ["help"]);
+    assert_eq!(status(&plugin, &mut host).unwrap_err(), "需要管理员权限");
+    assert_eq!(
+        plugin.check(
+            &mut host,
+            guest,
+            "minecraft:overworld",
+            [0, 64, 0],
+            Flag::Build
+        ),
+        mod_api::Flow::Continue
+    );
+    let guest_create =
+        permissions::creation_actor(&plugin, &host, guest, "minecraft:the_nether").unwrap();
+    assert_eq!(
+        plugin
+            .service()
+            .validate_create(
+                &guest_create,
+                "minecraft:the_nether",
+                [0, 64, 0],
+                "0",
+                0..256
+            )
+            .err()
+            .as_deref(),
+        Some("没有创建领地的权限"),
+    );
+    let owner_create =
+        permissions::creation_actor(&plugin, &host, owner, "minecraft:the_nether").unwrap();
+    assert!(
+        plugin
+            .service()
+            .validate_create(
+                &owner_create,
+                "minecraft:the_nether",
+                [0, 64, 0],
+                "0",
+                0..256
+            )
+            .is_ok()
+    );
 }

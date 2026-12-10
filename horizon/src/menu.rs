@@ -1,5 +1,5 @@
 use crate::{
-    Mod, actor, cores,
+    Mod, cores, permissions,
     model::{Area, AreaIndex, ExpansionDirection, Flag, Point, Volume},
     presentation,
     service::{Actor, Expansion, Service, manager_area},
@@ -184,7 +184,7 @@ pub fn open(
     player: PlayerRef,
     page: Page,
 ) -> Result<(), String> {
-    let actor = actor(host, player).ok_or("无法读取玩家身份")?;
+    let actor = permissions::admin_actor(host, player).ok_or("无法读取玩家身份")?;
     let view = {
         let service = modification.service();
         let config = service.ready()?;
@@ -496,7 +496,7 @@ fn perform(
     click: Click,
     action: Action,
 ) -> Result<(), String> {
-    let actor = actor(host, player).ok_or("无法读取玩家身份")?;
+    let actor = permissions::admin_actor(host, player).ok_or("无法读取玩家身份")?;
     let next = match action {
         Action::Close => {
             host.close_menu(player.uuid());
@@ -725,7 +725,7 @@ fn begin_member_input(
     player: PlayerRef,
     area: Uuid,
 ) -> Result<(), String> {
-    let actor = actor(host, player).ok_or("无法读取玩家身份")?;
+    let actor = permissions::admin_actor(host, player).ok_or("无法读取玩家身份")?;
     let (dimension, pos) = location(host, player)?;
     let (session, seconds) = {
         let service = modification.service();
@@ -801,7 +801,7 @@ fn accept_member_input(
     session: &MemberInput,
     input: &str,
 ) -> Result<(), String> {
-    let actor = actor(host, player).ok_or("无法读取玩家身份")?;
+    let actor = permissions::admin_actor(host, player).ok_or("无法读取玩家身份")?;
     let (dimension, pos) = location(host, player)?;
     let mut service = modification.service();
     if dimension != session.dimension
@@ -928,6 +928,7 @@ mod tests {
             uuid: Uuid::from_u128(1),
             name: "Owner".into(),
             operator: false,
+            named: Default::default(),
         };
         let mut index = AreaIndex::default();
         let mut host = FakeHost::new();
@@ -997,7 +998,12 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut service = Service::default();
         service.start(directory.path().into());
-        let owner = Actor { uuid: Uuid::from_u128(1), name: "Owner".into(), operator: false };
+        let owner = Actor {
+            uuid: Uuid::from_u128(1),
+            name: "Owner".into(),
+            operator: false,
+            named: Default::default(),
+        };
         let id = Uuid::from_u128(11);
         let make_area = |id, pos| Area::new(
             id, "world".into(), Some(owner.uuid), owner.name.clone(),
@@ -1057,7 +1063,12 @@ mod tests {
     fn expanding_charges_the_tagged_kit_once_and_rolls_back_payment_on_failure() {
         let directory = tempfile::tempdir().unwrap();
         let modification = Mod::default();
-        let owner = Actor { uuid: Uuid::from_u128(1), name: "Owner".into(), operator: false };
+        let owner = Actor {
+            uuid: Uuid::from_u128(1),
+            name: "Owner".into(),
+            operator: false,
+            named: Default::default(),
+        };
         let area = Uuid::from_u128(11);
         let neighbor = Uuid::from_u128(12);
         let make_area = |id, pos| Area::new(id, "world".into(), Some(owner.uuid), owner.name.clone(),
