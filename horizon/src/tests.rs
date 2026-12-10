@@ -1533,7 +1533,10 @@ fn paper_management_commands_match_feedback_and_persist_the_edit() {
             vec![root.into(), verb.into()],
             args.iter()
                 .map(|&(key, value)| {
-                    let value = if matches!(key, "member" | "flag" | "allowed") {
+                    let value = if matches!(
+                        key,
+                        "member" | "flag" | "allowed" | "core" | "target" | "count"
+                    ) {
                         CommandArgumentValue::Custom {
                             kind: "purtmarsarea:completion_word".into(),
                             value: value.into(),
@@ -1617,6 +1620,70 @@ fn paper_management_commands_match_feedback_and_persist_the_edit() {
     );
     assert_eq!(fs::read(source_file).unwrap(), source_data);
     assert!(saved().at("world", [100, 64, 0]).is_some());
+
+    let item_usage = "/pa item 核心编号 [在线玩家] [数量]";
+    assert_eq!(run("pa", &console, "item", &[]).unwrap_err(), item_usage);
+    assert_eq!(
+        run("pa", &console, "item", &[("core", "0")]).unwrap_err(),
+        "该命令只能由玩家执行"
+    );
+    assert_eq!(
+        run(
+            "pa",
+            &console,
+            "item",
+            &[("core", "0"), ("target", "Offline"), ("count", "invalid")],
+        )
+        .unwrap_err(),
+        "玩家不在线"
+    );
+    for (count, error) in [
+        ("0", "数量必须为 1..64"),
+        ("65", "数量必须为 1..64"),
+        ("-1", "数量必须为 1..64"),
+        ("all", "For input string: \"all\""),
+    ] {
+        assert_eq!(
+            run(
+                "pa",
+                &console,
+                "item",
+                &[("core", "0"), ("target", "Guest"), ("count", count)],
+            )
+            .unwrap_err(),
+            error
+        );
+    }
+    assert_eq!(
+        run(
+            "pa",
+            &console,
+            "item",
+            &[("core", "missing"), ("target", "Guest"), ("count", "+1")],
+        )
+        .unwrap_err(),
+        "未知核心：missing"
+    );
+    assert_eq!(
+        run(
+            "pa",
+            &console,
+            "item",
+            &[
+                ("core", "0"),
+                ("target", "Guest"),
+                ("count", "1"),
+                ("extra", "extra")
+            ],
+        )
+        .unwrap_err(),
+        item_usage
+    );
+    plugin.service().error = Some("测试锁定".into());
+    assert_eq!(
+        run("pa", &console, "item", &[]).unwrap_err(),
+        "领地系统已锁定，请联系管理员修复配置或数据"
+    );
 }
 
 #[test]

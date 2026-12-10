@@ -69,7 +69,7 @@ pub fn register(commands: &mut Vec<Command>) {
             "mirror",
             "explosions",
             "status",
-            "item <core:purtmarsarea:completion_word> [target:purtmarsarea:completion_word] [count:integer]",
+            "item [core:purtmarsarea:completion_word] [target:purtmarsarea:completion_word] [count:purtmarsarea:completion_word] [extra:text]",
         ] {
             commands.push(Command::new(&format!("{root} {usage}")));
         }
@@ -284,27 +284,36 @@ pub fn run(
             "旧数据已导入，原文件保留在 legacy-save".into()
         }
         "item" => {
-            let id = string(command, "core").ok_or("缺少核心编号")?;
+            let config = service.ready()?;
+            let usage = "/pa item 核心编号 [在线玩家] [数量]";
+            let id = match string(command, "core") {
+                Some(id) if string(command, "extra").is_none() => id,
+                _ => return Err(usage.into()),
+            };
             let target = match string(command, "target") {
                 Some(name) => host.players().player_by_name(name).ok_or("玩家不在线")?,
                 None => match *event.source {
                     CommandSource::Player { player, .. } => player,
-                    _ => return Err("请指定一名在线玩家".into()),
+                    _ => return Err("该命令只能由玩家执行".into()),
                 },
             };
-            let count = match command.argument("count") {
-                Some(CommandArgumentValue::Integer(count)) if (1..=64).contains(count) => {
-                    *count as u32
-                }
-                Some(CommandArgumentValue::Integer(_)) => return Err("数量必须在 1–64 之间".into()),
-                _ => 1,
-            };
-            let core = service.ready()?.cores.get(id).ok_or("未知核心编号")?;
-            let stack = cores::build(host, &core.item, id, count, false)?;
+            let count = string(command, "count").map_or(Ok(1), |input| {
+                input
+                    .parse::<i32>()
+                    .map_err(|_| format!("For input string: \"{input}\""))
+            })?;
+            if !(1..=64).contains(&count) {
+                return Err("数量必须为 1..64".into());
+            }
+            let core = config
+                .cores
+                .get(id)
+                .ok_or_else(|| format!("未知核心：{id}"))?;
+            let stack = cores::build(host, &core.item, id, count as u32, false)?;
             let name = target.name(host).ok_or("玩家不在线")?;
             drop(service);
             cores::give_naturally(host, target, stack)?;
-            format!("已向 {name} 发放 {count} 个核心")
+            format!("已给予 {name} 核心 ×{count}")
         }
         _ => {
             if subcommand == "info" {
