@@ -13,6 +13,7 @@ use mod_api::{
 
 const ROOTS: [&str; 3] = ["purtmarsarea", "pa", "area"];
 const COMPLETION_WORD: &str = "purtmarsarea:completion_word";
+const SET_USAGE: &str = "/pa set 权限 true/false [成员]";
 const RETIRED_OCCUPATION_COMMANDS: &[&str] = &["welcome", "farewell"];
 const ADMIN: &[&str] = &[
     "item",
@@ -54,7 +55,7 @@ pub fn register(commands: &mut Vec<Command>) {
             " menu",
             " add <member:purtmarsarea:completion_word>",
             " remove <member:purtmarsarea:completion_word>",
-            " set <flag:purtmarsarea:completion_word> <allowed:purtmarsarea:completion_word> [member:purtmarsarea:completion_word]",
+            " set [flag:purtmarsarea:completion_word] [allowed:purtmarsarea:completion_word] [member:purtmarsarea:completion_word] [extra:text]",
             " name <name:text>",
             " welcome [message:text]",
             " farewell [message:text]",
@@ -316,6 +317,13 @@ pub fn run(
             format!("已给予 {name} 核心 ×{count}")
         }
         _ => {
+            if subcommand == "set"
+                && (string(command, "flag").is_none()
+                    || string(command, "allowed").is_none()
+                    || string(command, "extra").is_some())
+            {
+                return Err(SET_USAGE.into());
+            }
             if subcommand == "info" {
                 service.ready()?;
             }
@@ -400,7 +408,14 @@ pub fn run(
                     "成员已更新".into()
                 }
                 "set" => {
-                    let flag = Flag::parse(string(command, "flag").ok_or("缺少权限")?)?;
+                    let flag = Flag::parse(string(command, "flag").ok_or(SET_USAGE)?)?;
+                    let member = string(command, "member");
+                    if config.settings.ignore_flags.contains(&flag) {
+                        return Err("管理员已锁定该权限".into());
+                    }
+                    if member.is_some() && !flag.personal() {
+                        return Err("环境权限不能单独设置给成员".into());
+                    }
                     let value = match string(command, "allowed")
                         .map(str::to_ascii_lowercase)
                         .as_deref()
@@ -409,16 +424,9 @@ pub fn run(
                         Some("false") => false,
                         _ => return Err("权限值只能为 true 或 false".into()),
                     };
-                    let member = string(command, "member");
                     service.change(|index, config| {
-                        if config.settings.ignore_flags.contains(&flag) {
-                            return Err("管理员已锁定该权限".into());
-                        }
                         let area = manager_area(index, area_id, &actor, &config.settings)?;
                         if let Some(name) = member {
-                            if !flag.personal() {
-                                return Err("环境权限不能单独设置给成员".into());
-                            }
                             let key = Service::member_key(area, name)?;
                             area.members
                                 .get_mut(&key)

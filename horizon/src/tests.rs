@@ -1561,6 +1561,44 @@ fn paper_management_commands_match_feedback_and_persist_the_edit() {
         )
     };
 
+    let set_usage = "/pa set 权限 true/false [成员]";
+    for (source, args) in [
+        (&console, &[][..]),
+        (&guest, &[("flag", "build")][..]),
+        (
+            &owner,
+            &[
+                ("flag", "build"),
+                ("allowed", "true"),
+                ("member", "Guest"),
+                ("extra", "extra"),
+            ][..],
+        ),
+    ] {
+        assert_eq!(run("pa", source, "set", args).unwrap_err(), set_usage);
+    }
+    for (args, feedback) in [
+        (
+            &[("flag", "teleport"), ("allowed", "invalid")][..],
+            "管理员已锁定该权限",
+        ),
+        (
+            &[
+                ("flag", "flow-water"),
+                ("allowed", "invalid"),
+                ("member", "Guest"),
+            ][..],
+            "环境权限不能单独设置给成员",
+        ),
+        (
+            &[("flag", "build"), ("allowed", "invalid")][..],
+            "权限值只能为 true 或 false",
+        ),
+    ] {
+        assert_eq!(run("pa", &owner, "set", args).unwrap_err(), feedback);
+    }
+    assert!(plugin.service().index.areas[&OWNER].flags.is_empty());
+
     let member = &[("member", "Guest")];
     assert_eq!(
         run("pa", &guest, "add", member).unwrap_err(),
