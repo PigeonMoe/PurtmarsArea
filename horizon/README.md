@@ -4,13 +4,13 @@ Horizon 26.3 原生服务端插件的 Rust 实现位于本目录。后续更新�
 
 ## 在 PigeonMoe Horizon 上构建
 
-已发布的 Horizon.22 源码包对应引擎提交 `3551616c4b8a625b2a2c569a6281fc5fd09881fc`。本分支的开发源码对应引擎提交 `5ae319ea602df064452d3aacf01a007d0f5be479`，以 `horizon-mod.toml` 中的锁定值为准。使用相应的引擎源码构建本地开发 SDK。生成的服务端运行时与执行构建的操作系统和 CPU 架构匹配。以下命令以 Linux 或 macOS 为例。
+本分支对应引擎提交 `597c00210594ba11d5c4a7487d903601953d8ed1`，以 `horizon-mod.toml` 中的锁定值为准。使用相应的引擎源码构建本地开发 SDK。生成的服务端运行时与执行构建的操作系统和 CPU 架构匹配。以下命令以 Linux 或 macOS 为例。
 
 先准备可运行的 `horizon-launcher`、Rustup、Python 3.11 或更新版本、JDK 25、兼容的 Minecraft Java Edition 26.3 客户端安装和对应的 26.3 服务端 JAR。使用绝对路径设置 `MINECRAFT_DIR` 及 `SERVER_JAR`。
 
 ```sh
 cd /absolute/path/to/pigeon-horizon
-git switch --detach 5ae319ea602df064452d3aacf01a007d0f5be479
+git switch --detach 597c00210594ba11d5c4a7487d903601953d8ed1
 export RUSTUP_TOOLCHAIN="$(cat tools/ci/rust-version)"  # 1.99.1
 rustup toolchain install "$RUSTUP_TOOLCHAIN"
 rustup component add rust-src --toolchain "$RUSTUP_TOOLCHAIN"
@@ -106,6 +106,8 @@ Settings:
 事件负载是 UTF-8 JSON。顶层 `schema` 当前为 `1`，`player` 包含 UUID 字符串 `uuid` 和账号名 `name`。`area` 包含领地 UUID `id`、存档世界名 `world`、主人 UUID `owner_uuid`（旧存档尚未绑定时为 `null`）、`owner_name`、`name`、`welcome`、`farewell`、权限 `flags`、成员 `members` 和保护区块列表 `volumes`。每个保护区块按 XYZ 顺序使用 `core_pos`、`min`、`max`，边界含端点，`core` 是配置中的核心类型。
 
 ## 功能范围
+
+点击铜箱时会先检查容器权限，覆盖四个氧化阶段和对应的涂蜡状态。手持领地核心放置时，点击的方块和准备放置的位置都需要建造权限。
 
 | 功能 | 当前实现 |
 | --- | --- |

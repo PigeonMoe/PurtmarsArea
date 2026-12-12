@@ -977,6 +977,21 @@ fn growth_spread_uses_natural_build_at_each_target_and_keeps_the_core_protected(
 }
 
 #[test]
+fn copper_chests_check_container_permission_before_opening() {
+    for wax in ["", "waxed_"] {
+        for stage in ["", "exposed_", "weathered_", "oxidized_"] {
+            let block = format!("minecraft:{wax}{stage}copper_chest");
+            assert_eq!(
+                crate::interaction_flag(&block),
+                Some(Flag::Container),
+                "{block}"
+            );
+        }
+    }
+    assert_eq!(crate::interaction_flag("custom:copper_chest"), None);
+}
+
+#[test]
 fn paper_block_clicks_use_the_classification_before_inventory_opening() {
     use crate::interaction_flag;
     assert_eq!(

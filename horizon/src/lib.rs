@@ -458,8 +458,8 @@ impl Hooks for Mod {
             return Flow::Cancel;
         }
         let stack = event.click.stack;
+        // Paper checks both faces for every block item, including a tagged claim core.
         if let Some(stack) = stack
-            && cores::marker(stack).is_none()
             && modifies_block(host, &stack.item().id(host))
         {
             let adjacent =
@@ -1742,7 +1742,8 @@ fn interaction_flag(id: &str) -> Option<Flag> {
         "lever" | "repeater" | "comparator" | "daylight_detector" | "tripwire" => Flag::Redstone,
         "respawn_anchor" | "tnt" | "dragon_egg" | "bell" | "sweet_berry_bush" | "cave_vines"
         | "cave_vines_plant" => Flag::Build,
-        _ if name.ends_with("shulker_box")
+        _ if name.ends_with("copper_chest")
+            || name.ends_with("shulker_box")
             || name.ends_with("_shelf")
             || name.starts_with("potted_") =>
         {
