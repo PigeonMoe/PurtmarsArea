@@ -114,6 +114,8 @@ fn paper_admin_diagnostics_show_localized_counters_and_recent_explosions() {
     }
 }
 
+mod movement;
+
 mod entity_interaction_host {
     use mod_api::{
         Backend, BackendMut, BackendMutRef, BackendRef, EntityRef, Host, Identifier, LivingRef,
@@ -128,7 +130,9 @@ mod entity_interaction_host {
 
     pub(super) const STAND: u32 = 31;
     pub(super) const PIG: u32 = 32;
+    #[derive(Default)]
     pub(super) struct TestHost {
+        pub(super) batches: Vec<usize>,
         pub(super) fake: FakeHost,
         pub(super) position: [f64; 3],
         pub(super) permissions: Option<Box<dyn mod_api::__private::ServerPermissions>>,
@@ -225,9 +229,28 @@ mod entity_interaction_host {
             Ok(PermissionValue::Bool(node.name == crate::permissions::CREATE))
         }
     }
-    mod_api::impl_server_host_areas!(TestHost, except(players, services));
+    impl mod_api::prelude::ModStateServerHost for TestHost {
+        fn notify_mod_events(&mut self, topics: &[&str], payloads_json: &[&str]) -> bool {
+            assert_eq!(topics.len(), payloads_json.len());
+            self.batches.push(topics.len());
+            for (&topic, &payload) in topics.iter().zip(payloads_json) {
+                mod_api::dispatch_mod_event(self, topic, payload);
+            }
+            true
+        }
+    }
+    mod_api::impl_server_host_areas!(TestHost, except(mod_state, players, services));
     impl BackendMut for TestHost {}
     impl PlayersBackendMut for TestHost {
+        fn player_title(
+            &mut self,
+            _: PlayerRef,
+            _: &Text,
+            _: &Text,
+            _: [i32; 3],
+        ) -> Result<bool, TextFormError> {
+            Ok(true)
+        }
         fn player_tell(&mut self, _: PlayerRef, _: Text) -> Result<bool, TextFormError> {
             Ok(true)
         }
@@ -255,7 +278,7 @@ fn armor_stand_equipment_checks_the_stands_latest_position_and_container_permiss
     let mut host = TestHost {
         fake: FakeHost::new(),
         position: [5.0, 64.0, 0.0],
-        permissions: None,
+        ..Default::default()
     };
     host.fake.join(OWNER.as_u128(), 11).name = "Owner".into();
     host.fake.join(GUEST.as_u128(), 12).name = "Guest".into();
@@ -517,7 +540,7 @@ fn mob_swings_reach_damage_without_reporting_a_denial_at_click_time() {
     let mut host = TestHost {
         fake: FakeHost::new(),
         position: [0.0, 64.0, 0.0],
-        permissions: None,
+        ..Default::default()
     };
     host.fake.join(GUEST.as_u128(), 22).name = "Guest".into();
     host.fake.players.acting = Some(GUEST.as_u128());
@@ -564,7 +587,7 @@ fn armor_stand_swings_report_only_damage_reaching_the_damage_hook() {
     let mut host = TestHost {
         fake: FakeHost::new(),
         position: inside,
-        permissions: None,
+        ..Default::default()
     };
     host.fake.join(GUEST.as_u128(), 22).name = "Guest".into();
     host.fake.players.acting = Some(GUEST.as_u128());
@@ -739,41 +762,6 @@ fn paper_vehicle_and_inventory_holders_use_container_permission() {
         crate::entity_interaction("minecraft:cow", None),
         Flag::Build
     );
-}
-
-#[test]
-fn a_vehicle_boundary_checks_each_players_access_to_the_destination() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut service = Service::default();
-    service.start(dir.path().into());
-    let mut first = area(1, [0, 64, 0], 8);
-    first.flags.insert(Flag::Move, false);
-    service.index.add(first).unwrap();
-    service.index.add(area(2, [8, 64, 0], 8)).unwrap();
-    let dim = "minecraft:overworld";
-    let guest = || {
-        Some(Actor {
-            uuid: GUEST,
-            name: "Guest".into(),
-            operator: false,
-            named: Default::default(),
-        })
-    };
-    let owner = || {
-        Some(Actor {
-            uuid: OWNER,
-            name: "Owner".into(),
-            operator: false,
-            named: Default::default(),
-        })
-    };
-    assert!(!service.blocks_ridden_vehicle(dim, [-5, 64, 0], [-4, 64, 0], owner));
-    assert!(service.blocks_ridden_vehicle(dim, [-5, 64, 0], [-4, 64, 0], guest));
-    assert!(!service.blocks_ridden_vehicle(dim, [2, 64, 0], [3, 64, 0], guest));
-    assert!(!service.blocks_ridden_vehicle(dim, [3, 64, 0], [4, 64, 0], guest));
-    assert!(service.blocks_ridden_vehicle(dim, [4, 64, 0], [3, 64, 0], guest));
-    assert!(!service.blocks_ridden_vehicle(dim, [-4, 64, 0], [-5, 64, 0], guest));
-    assert_eq!(service.denials.get(&Flag::Move), Some(&2));
 }
 
 #[test]
@@ -1543,7 +1531,7 @@ fn info_lists_members_in_insertion_order_after_deletion_and_a_save_reload() {
     let mut host = TestHost {
         fake: FakeHost::new(),
         position: [0.0, 64.0, 0.0],
-        permissions: None,
+        ..Default::default()
     };
     host.fake.join(GUEST.as_u128(), 22).name = "Guest".into();
     let player = mod_api::prelude::PlayersHost::player(&host, GUEST.as_u128()).unwrap();
@@ -1601,7 +1589,7 @@ fn paper_management_commands_match_feedback_and_persist_the_edit() {
     let mut host = TestHost {
         fake: FakeHost::new(),
         position: [0.0, 64.0, 0.0],
-        permissions: None,
+        ..Default::default()
     };
     host.fake.join(OWNER.as_u128(), 11).name = "Owner".into();
     host.fake.join(GUEST.as_u128(), 12).name = "Guest".into();
@@ -1834,7 +1822,7 @@ fn retired_occupation_messages_do_not_require_a_player_healthy_store_or_claim() 
     let mut host = TestHost {
         fake: FakeHost::new(),
         position: [0.0, 64.0, 0.0],
-        permissions: None,
+        ..Default::default()
     };
     host.fake.join(GUEST.as_u128(), 12).name = "Guest".into();
     let guest = CommandSource::Player {
@@ -2755,18 +2743,14 @@ fn boundary_particles_keep_paper_edges_range_and_budget() {
     assert!(!crate::presentation::boundary_points([&tall].into_iter(), [0.0, 300.0, 0.0], &settings).is_empty());
 }
 
-#[test]
-fn named_policy_controls_the_command_tree_execution_protection_and_creation() {
+mod named_policy {
+    use super::{GUEST, entity_interaction_host::TestHost};
     use crate::permissions::{self, ADMIN, BYPASS, CREATE};
-    use entity_interaction_host::TestHost;
     use mod_api::{
         __private::permission_service::{
             PermissionDefinition, PermissionHandler, PermissionQuery, PermissionService,
         },
-        CommandInvocation, CommandSource, DimensionKey, PermissionLevel, PermissionValue,
-        PlayerCommandLiteralsSentEvent, RunModCommandEvent, Suggestion, TabCompleteEvent,
-        prelude::PlayersHost,
-        testing::FakeHost,
+        PermissionValue,
     };
 
     struct Policy;
@@ -2787,7 +2771,7 @@ fn named_policy_controls_the_command_tree_execution_protection_and_creation() {
         }
     }
 
-    fn attach(host: &mut TestHost, plugin: &crate::Mod, policy: Option<&str>) {
+    pub(super) fn attach(host: &mut TestHost, plugin: &crate::Mod, policy: Option<&str>) {
         let mut permissions = PermissionService::default();
         let mut declarations = Vec::new();
         {
@@ -2832,6 +2816,18 @@ fn named_policy_controls_the_command_tree_execution_protection_and_creation() {
             .unwrap();
         host.permissions = Some(Box::new(permissions));
     }
+}
+
+#[test]
+fn named_policy_controls_the_command_tree_execution_protection_and_creation() {
+    use crate::permissions;
+    use entity_interaction_host::TestHost;
+    use mod_api::{
+        CommandInvocation, CommandSource, DimensionKey, PermissionLevel,
+        PlayerCommandLiteralsSentEvent, RunModCommandEvent, Suggestion, TabCompleteEvent,
+        prelude::PlayersHost, testing::FakeHost,
+    };
+    use named_policy::attach;
 
     fn hidden(host: &TestHost, player: u128, permission: u8) -> Vec<String> {
         let mut literals = Vec::new();
@@ -2912,7 +2908,7 @@ fn named_policy_controls_the_command_tree_execution_protection_and_creation() {
     let mut host = TestHost {
         fake: FakeHost::new(),
         position: [0.0, 64.0, 0.0],
-        permissions: None,
+        ..Default::default()
     };
 
     attach(&mut host, &plugin, None);

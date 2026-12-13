@@ -4,13 +4,13 @@ Horizon 26.3 原生服务端插件的 Rust 实现位于本目录。后续更新�
 
 ## 在 PigeonMoe Horizon 上构建
 
-本分支对应引擎提交 `597c00210594ba11d5c4a7487d903601953d8ed1`，以 `horizon-mod.toml` 中的锁定值为准。使用相应的引擎源码构建本地开发 SDK。生成的服务端运行时与执行构建的操作系统和 CPU 架构匹配。以下命令以 Linux 或 macOS 为例。
+本分支对应引擎提交 `50888ff4785835889760a3e904dacd22310e9121`，以 `horizon-mod.toml` 中的锁定值为准。使用相应的引擎源码构建本地开发 SDK。生成的服务端运行时与执行构建的操作系统和 CPU 架构匹配。以下命令以 Linux 或 macOS 为例。
 
 先准备可运行的 `horizon-launcher`、Rustup、Python 3.11 或更新版本、JDK 25、兼容的 Minecraft Java Edition 26.3 客户端安装和对应的 26.3 服务端 JAR。使用绝对路径设置 `MINECRAFT_DIR` 及 `SERVER_JAR`。
 
 ```sh
 cd /absolute/path/to/pigeon-horizon
-git switch --detach 597c00210594ba11d5c4a7487d903601953d8ed1
+git switch --detach 50888ff4785835889760a3e904dacd22310e9121
 export RUSTUP_TOOLCHAIN="$(cat tools/ci/rust-version)"  # 1.99.1
 rustup toolchain install "$RUSTUP_TOOLCHAIN"
 rustup component add rust-src --toolchain "$RUSTUP_TOOLCHAIN"
@@ -81,7 +81,7 @@ Settings:
 
 专用服可在 `server.toml` 的 `[permissions]` 中选择服务端命名权限策略。当前行为读取该策略的授权结果，`Settings.PermissionNodes` 由内置默认策略应用，也可由自定义策略显式调用。修改现有节点的 UUID 配置可用 `/pa reload` 生效。新增世界权限节点或世界别名需重启以重新收集节点。
 
-引擎按构建该玩家命令树时的管理权限过滤管理命令。补全和执行每次查询当前权限。持有服务端宿主的在线玩家保护、核心创建和管理菜单使用所选策略。耕地践踏、物理红石、活塞以及仅提供基础宿主的保护回调继续使用已有的事件身份与配置。
+引擎按构建该玩家命令树时的管理权限过滤管理命令。补全和执行每次查询当前权限。持有服务端宿主的在线玩家保护、核心创建和管理菜单使用所选策略。步行和驾驶时按当前玩家的 `purtmarsarea.bypass` 权限判断。船、矿车和坐骑跨越领地边界时，按同一策略逐个检查乘客，包含嵌套乘客。耕地践踏、物理红石、活塞以及仅提供基础宿主的保护回调继续使用已有的事件身份与配置。
 
 在使用 PigeonMoe Horizon Panel 时，可将 `panel-plugins/purtmarsarea.toml` 复制到服务目录的 `panel-plugins/`。页面在运行时确认插件已加载后提供状态、拦截计数和最近爆炸记录。
 
@@ -99,9 +99,9 @@ Settings:
 
 ## 插件间领地事件
 
-支持 `player_position_committed` 和 `mod_event` 的 PigeonMoe 引擎会向订阅 `mod_event` 的原生服务端插件投递 `purtmarsarea:area_leave` 和 `purtmarsarea:area_enter`。从一块领地直接进入另一块时，离开事件先于进入事件。同一领地内移动、两端均在荒地和被拒绝的移动或传送均无事件。
+引擎通过 `player_position_committed` 确认玩家移动或传送成功后，插件使用 `notify_mod_events` 向订阅 `mod_event` 的服务端插件同步投递领地事件。从一块领地直接进入另一块时，同一批次先发送 `purtmarsarea:area_leave`，再发送 `purtmarsarea:area_enter`。延迟通知队列已满时，这两个事件仍会同步送达。同一领地内移动、两端均在荒地和被拒绝的移动或传送均无事件。
 
-本地开发版本中的 `[native]` 锁定了支持这两个接口的 Horizon 提交。构建和加载该版本时，SDK 与引擎均须使用清单中锁定的提交。
+SDK 和引擎均须使用清单 `[native]` 中锁定的 Horizon 提交。每条事件的 JSON 上限为 64 KiB。若任一领地快照序列化失败、超限或未通过宿主校验，整批事件均不发送，服务端日志会报告原因。已完成的移动或传送不受影响。
 
 事件负载是 UTF-8 JSON。顶层 `schema` 当前为 `1`，`player` 包含 UUID 字符串 `uuid` 和账号名 `name`。`area` 包含领地 UUID `id`、存档世界名 `world`、主人 UUID `owner_uuid`（旧存档尚未绑定时为 `null`）、`owner_name`、`name`、`welcome`、`farewell`、权限 `flags`、成员 `members` 和保护区块列表 `volumes`。每个保护区块按 XYZ 顺序使用 `core_pos`、`min`、`max`，边界含端点，`core` 是配置中的核心类型。
 

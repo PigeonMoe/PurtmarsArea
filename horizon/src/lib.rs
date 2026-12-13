@@ -712,30 +712,26 @@ impl Hooks for Mod {
 
     fn ridden_vehicle_move_pre(
         &self,
-        host: &dyn mod_api::Host,
+        host: &dyn ServerHost,
         event: &mut mod_api::RiddenVehicleMovePreEvent<'_>,
     ) -> Flow {
         let to = block_position(event.to);
-        let player = || {
-            host.player(event.player)
-                .and_then(|player| actor(host, player))
-        };
         if let Some(driver) = event.guest_driver {
+            // A qualifying driver packet follows PlayerMoveEvent, even within a claim.
             return flow(
                 driver == event.player
                     && event
                         .driver_move_from
                         .is_some_and(|from| block_position(from) != to)
-                    && self
-                        .service()
-                        .blocks_vehicle_move_to(event.dimension, to, player),
+                    && self.blocks_vehicle_move(host, event.player, event.dimension, None, to),
             );
         }
-        let denied = self.service().blocks_ridden_vehicle(
+        let denied = self.blocks_vehicle_move(
+            host,
+            event.player,
             event.dimension,
-            block_position(event.from),
+            Some(block_position(event.from)),
             to,
-            player,
         );
         if denied {
             event.paper_rollback = true;
@@ -745,17 +741,15 @@ impl Hooks for Mod {
 
     fn guest_boat_tick_move_pre(
         &self,
-        host: &dyn mod_api::Host,
+        host: &dyn ServerHost,
         event: &mut mod_api::GuestBoatTickMovePreEvent<'_>,
     ) -> Flow {
-        flow(self.service().blocks_ridden_vehicle(
+        flow(self.blocks_vehicle_move(
+            host,
+            event.player,
             event.dimension,
-            block_position(event.from),
+            Some(block_position(event.from)),
             block_position(event.to),
-            || {
-                host.player(event.player)
-                    .and_then(|player| actor(host, player))
-            },
         ))
     }
 
@@ -1590,16 +1584,8 @@ impl Mod {
             let occupation = notice.and_then(|area| service.occupation(uuid, area));
             (leave, enter, occupation)
         };
-        for (topic, payload) in [(area_events::LEAVE, leave), (area_events::ENTER, enter)] {
-            match payload {
-                Some(Ok(payload)) if !host.publish_mod_event(topic, &payload) => {
-                    eprintln!("[PurtmarsArea] 服务端拒绝领地事件 {topic}");
-                }
-                Some(Ok(_)) | None => {}
-                Some(Err(error)) => {
-                    eprintln!("[PurtmarsArea] 无法序列化领地事件 {topic}：{error}");
-                }
-            }
+        if let Err(error) = area_events::notify_transition(host, leave, enter) {
+            eprintln!("[PurtmarsArea] {error}");
         }
         if let Some(owner) = occupation {
             presentation::occupation(host, player, &owner);
@@ -1628,6 +1614,37 @@ impl Mod {
         }
         let service = self.service();
         flow(service.store.is_some() && !service.natural(dimension, pos, flag))
+    }
+
+    fn blocks_vehicle_move(
+        &self,
+        host: &dyn ServerHost,
+        rider: u128,
+        dimension: &str,
+        crossing_from: Option<Point>,
+        to: Point,
+    ) -> bool {
+        {
+            let service = self.service();
+            if service.store.is_none()
+                || crossing_from.is_some_and(|from| !service.crosses(dimension, from, to))
+            {
+                return false;
+            }
+        }
+        // The default permission handler reads this same service. Never query it under the lock.
+        let Some(actor) = host
+            .player(rider)
+            .and_then(|player| permissions::bypass_actor(host, player))
+        else {
+            return false;
+        };
+        let mut service = self.service();
+        if service.store.is_none() || service.allowed(&actor, dimension, to, Flag::Move) {
+            return false;
+        }
+        service.queue_denial(actor.uuid, Flag::Move);
+        true
     }
 
     fn check(

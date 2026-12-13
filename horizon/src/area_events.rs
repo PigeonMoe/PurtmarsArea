@@ -72,6 +72,35 @@ pub(super) fn encode(player: Uuid, name: &str, area: &Area) -> Result<String, se
     })
 }
 
+// Both snapshots are taken under the same service lock. Dispatch only after releasing it.
+pub(super) fn notify_transition(
+    host: &mut dyn mod_api::ServerHost,
+    leave: Option<serde_json::Result<String>>,
+    enter: Option<serde_json::Result<String>>,
+) -> Result<(), String> {
+    const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
+    let mut topics = Vec::with_capacity(2);
+    let mut payloads = Vec::with_capacity(2);
+    for (topic, snapshot) in [(LEAVE, leave.as_ref()), (ENTER, enter.as_ref())] {
+        let Some(snapshot) = snapshot else { continue };
+        let json = snapshot.as_deref().map_err(|error| {
+            format!("无法序列化领地事件 {topic}，本次跨区事件均未发送：{error}")
+        })?;
+        if json.len() > MAX_PAYLOAD_BYTES {
+            return Err(format!(
+                "领地事件 {topic} 负载为 {} 字节，超过 {MAX_PAYLOAD_BYTES} 字节上限，本次跨区事件均未发送",
+                json.len()
+            ));
+        }
+        topics.push(topic);
+        payloads.push(json);
+    }
+    if !topics.is_empty() && !host.notify_mod_events(&topics, &payloads) {
+        return Err(format!("服务端拒绝整组领地事件 {}", topics.join("、")));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

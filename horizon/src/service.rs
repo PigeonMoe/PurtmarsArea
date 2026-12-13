@@ -335,34 +335,6 @@ impl Service {
                 || !self.natural(dimension, to, flag))
     }
 
-    pub fn blocks_ridden_vehicle(
-        &mut self,
-        dimension: &str,
-        from: Point,
-        to: Point,
-        player: impl FnOnce() -> Option<Actor>,
-    ) -> bool {
-        self.crosses(dimension, from, to) && self.blocks_vehicle_move_to(dimension, to, player)
-    }
-
-    pub fn blocks_vehicle_move_to(
-        &mut self,
-        dimension: &str,
-        to: Point,
-        player: impl FnOnce() -> Option<Actor>,
-    ) -> bool {
-        if self.store.is_none() {
-            return false;
-        }
-        if let Some(actor) =
-            player().filter(|actor| !self.allowed(actor, dimension, to, Flag::Move))
-        {
-            self.queue_denial(actor.uuid, Flag::Move);
-            return true;
-        }
-        false
-    }
-
     pub fn blocks_piston(
         &self,
         dimension: &str,
