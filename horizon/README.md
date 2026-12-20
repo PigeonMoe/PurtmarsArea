@@ -61,6 +61,17 @@ cargo test --locked
 
 构建流程见匹配引擎仓库中的 `docs/modding/src/how-to/native-mods/07-local-developer-builds.md` 和 `docs/modding/src/how-to/native-mods/12-standalone-server-export.md`。
 
+### 预检候选 Horizon 版本
+
+在插件仓库根目录执行以下命令。第一条用候选引擎源码执行 `cargo check --tests`，第二条用当前锁定版本的引擎源码执行单元测试。
+
+```sh
+python3 scripts/check_horizon_sdk.py /absolute/path/to/candidate-horizon
+python3 scripts/check_horizon_sdk.py /absolute/path/to/pinned-horizon --test --locked
+```
+
+预检仅在临时副本里切换 API 路径，允许 Cargo 更新副本中的依赖锁。传入 `--locked` 可禁止变更依赖。脚本保留 Cargo 的退出码，汇总编译器报告的缺失事件，且不会启动游戏或替换发布包。编译通过后，仍需核对服务端的事件派发和领地保护行为，再更新正式版本锁定值。
+
 ## 配置与存档
 
 启动时从服务目录的 `plugins/PurtmarsArea` 读取 `config.yml` 和 `areas.yml`，也可以用环境变量 `PURTMARSAREA_DATA_DIR` 指定目录。缺少 `config.yml` 时从包内的默认配置生成文件。完整核心的材质必须是固体且不受重力影响的方块，破碎掉落物可以使用任何非空气物品。修改材质后可用 `/pa reload` 热加载，同编号的旧版核心仍可放置。默认维度映射为 `world`、`world_nether`、`world_the_end`。如原存档的世界名称不同，请配置 `Settings.WorldAliases`，每项使用 Horizon 维度 ID 为键、既有存档的世界名称为值。
