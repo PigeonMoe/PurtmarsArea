@@ -1,3 +1,4 @@
+use crate::defaults::DEFAULT_CONFIG;
 use crate::model::{Area, AreaIndex, Flag, Member, Point, Rules, Volume, player_name};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -10,7 +11,6 @@ use uuid::Uuid;
 
 pub type KnownPlayers = BTreeMap<String, (Uuid, String)>;
 
-const DEFAULT_CONFIG: &str = include_str!("../data/purtmarsarea/config.yml");
 pub const STARTER_CORE: &str = "starter";
 
 #[derive(Deserialize)]

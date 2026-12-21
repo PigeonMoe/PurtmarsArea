@@ -1,0 +1,4 @@
+# Generated Rust string literals must match the editable templates byte-for-byte.
+horizon/data/purtmarsarea/config.yml text eol=lf
+horizon/data/purtmarsarea/starter_recipe.json text eol=lf
+horizon/src/defaults.rs text eol=lf

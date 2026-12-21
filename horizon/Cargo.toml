@@ -1,21 +1,18 @@
 [package]
 name = "purtmarsarea"
-version = "2.1.1-horizon.30"
+version = "2.1.1-horizon.31"
 edition = "2024"
 publish = false
 
-[features]
-sdk-26-4 = []
-
 [dependencies]
 horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.151"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
 serde_yaml_ng = "=0.10.0"
 tempfile = "=3.27.0"
-uuid = { version = "=1.27.0", features = ["serde", "v4"] }
+uuid = { version = "=1.29.3", features = ["serde", "v4"] }
 md5 = "=0.8.1"
-indexmap = { version = "=2.14.2", features = ["serde"] }
+indexmap = { version = "=2.15.0", features = ["serde"] }
 
 [dev-dependencies]
 horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api", features = ["testing"] }

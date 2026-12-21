@@ -1,12 +1,7 @@
 use crate::{Mod, actor, data_path, service::Actor, store::Store};
-#[cfg(feature = "sdk-26-4")]
 use mod_api::{
     NodeDefault, PermissionContext, PermissionDeclaration as PermissionNodeRegistration,
     PermissionLevel, PermissionRead, PermissionValue, PermissionValueType,
-};
-#[cfg(not(feature = "sdk-26-4"))]
-use mod_api::{
-    PermissionContextKey, PermissionContexts, PermissionNodeRegistration, PermissionTarget,
 };
 use mod_api::{PermissionNode, PlayerRef, ServerHost};
 use std::collections::BTreeSet;
@@ -17,9 +12,6 @@ pub const BYPASS: &str = "purtmarsarea.bypass";
 pub const CREATE: &str = "purtmarsarea.create";
 const WORLD_PREFIX: &str = "purtmarsarea.bypass.";
 // The tree is first built before the joining player has an online handle.
-#[cfg(not(feature = "sdk-26-4"))]
-const JOIN_LEVEL: PermissionContextKey<i64> =
-    PermissionContextKey::new("purtmarsarea.join_operator_level");
 
 #[derive(Default)]
 pub struct Resolved {
@@ -89,56 +81,9 @@ pub(super) fn register_worlds<'a>(
     }
 }
 
-#[cfg(not(feature = "sdk-26-4"))]
-fn declare(modification: &Mod, name: String, nodes: &mut Vec<PermissionNodeRegistration>) {
-    let service = modification.service.clone();
-    let contexts = (name == ADMIN).then(|| JOIN_LEVEL.key());
-    nodes.push(PermissionNodeRegistration::new(
-        &PermissionNode::<bool>::owned(name.clone()),
-        contexts,
-        move |host, player, uuid, contexts| {
-            let op = player
-                .and_then(|player| player.permission_level(host).map(i64::from))
-                .or_else(|| contexts.get(&JOIN_LEVEL).copied())
-                .is_some_and(|level| level > 0);
-            let default = name == CREATE || op;
-            let service = service.lock().unwrap_or_else(|poison| poison.into_inner());
-            Ok(service.config.as_ref().map_or(default, |config| {
-                config
-                    .settings
-                    .permission(Uuid::from_u128(uuid), &name, default)
-            }))
-        },
-    ));
-}
-
-#[cfg(not(feature = "sdk-26-4"))]
-fn query(_: &Mod, host: &dyn ServerHost, name: &str, player: PlayerRef) -> bool {
-    let node = PermissionNode::<bool>::owned(name.to_owned());
-    matches!(
-        node.query(
-            host,
-            PermissionTarget::Online(player),
-            &PermissionContexts::default()
-        ),
-        Ok(true)
-    )
-}
-
-#[cfg(not(feature = "sdk-26-4"))]
-pub fn command_tree_admin(_: &Mod, host: &dyn ServerHost, uuid: u128, level: u8) -> bool {
-    let mut contexts = PermissionContexts::default();
-    contexts.insert(&JOIN_LEVEL, i64::from(level));
-    matches!(
-        PermissionNode::<bool>::new(ADMIN).query(host, PermissionTarget::Uuid(uuid), &contexts),
-        Ok(true)
-    )
-}
-
 // The native registry uses ASCII segments. Preserve legacy configuration keys
 // for worlds such as "pack:sky/islands" and expose a reversible, disjoint key
 // to the server when that name cannot be registered literally.
-#[cfg(feature = "sdk-26-4")]
 fn server_node(name: &str) -> Option<PermissionNode> {
     let key = if mod_api::check_node_name(name).is_ok() {
         name.to_owned()
@@ -154,7 +99,6 @@ fn server_node(name: &str) -> Option<PermissionNode> {
     Some(PermissionNode::new(key, PermissionValueType::Boolean))
 }
 
-#[cfg(feature = "sdk-26-4")]
 fn declare(_: &Mod, name: String, nodes: &mut Vec<PermissionNodeRegistration>) {
     if let Some(node) = server_node(&name) {
         let level = if name == CREATE {
@@ -169,7 +113,6 @@ fn declare(_: &Mod, name: String, nodes: &mut Vec<PermissionNodeRegistration>) {
     }
 }
 
-#[cfg(feature = "sdk-26-4")]
 fn resolve(
     modification: &Mod,
     host: &dyn ServerHost,
@@ -209,13 +152,11 @@ fn resolve(
     })
 }
 
-#[cfg(feature = "sdk-26-4")]
 fn query(modification: &Mod, host: &dyn ServerHost, name: &str, player: PlayerRef) -> bool {
     host.player(player.uuid()) == Some(player)
         && resolve(modification, host, player.uuid(), name, None)
 }
 
-#[cfg(feature = "sdk-26-4")]
 pub fn command_tree_admin(
     modification: &Mod,
     host: &dyn ServerHost,

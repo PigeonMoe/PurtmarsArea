@@ -1,23 +1,42 @@
 # PurtmarsArea for Horizon
 
-Horizon 26.3 原生服务端插件的 Rust 实现位于本目录。后续更新统一提交到默认分支 `Horizon`。最新版发布页保留一份 Paper 26.2 的 `PurtmarsArea.jar`，沿用 2.1.1+26.2 的发行文件。
+本目录是 PigeonMoe Horizon 26.4.1 的服务端原生插件候选版 `2.1.1-horizon.31`。当前仅做后台构建和测试。保留原有 Paper 26.2 的 `PurtmarsArea.jar` 发行文件，版本为 `2.1.1+26.2`。
 
-## 在 PigeonMoe Horizon 上构建
+## 后台构建与检查
 
-本分支对应引擎提交 `50888ff4785835889760a3e904dacd22310e9121`，以 `horizon-mod.toml` 中的锁定值为准。使用相应的引擎源码构建本地开发 SDK。生成的服务端运行时与执行构建的操作系统和 CPU 架构匹配。以下命令以 Linux 或 macOS 为例。
-
-先准备可运行的 `horizon-launcher`、Rustup、Python 3.11 或更新版本、JDK 25、兼容的 Minecraft Java Edition 26.3 客户端安装和对应的 26.3 服务端 JAR。使用绝对路径设置 `MINECRAFT_DIR` 及 `SERVER_JAR`。
+从插件仓库根目录操作。使用 `horizon/horizon-mod.toml` 中 `[native].horizon` 指定的引擎提交，将 `HORIZON` 设置为引擎源码绝对路径。Rust 版本见引擎的 `tools/ci/rust-version`。需要 Python 3.11 或更新版本。
 
 ```sh
-cd /absolute/path/to/pigeon-horizon
-git switch --detach 50888ff4785835889760a3e904dacd22310e9121
+python3 scripts/check_horizon_sdk.py "$HORIZON" --test --locked
+python3 scripts/package_horizon.py "$HORIZON"
+```
+
+第二条命令使用 `cargo-horizon-mod build --package-only` 打出 `horizon/target/horizon-mod/purtmarsarea.hmod`，校验清单、文件列表、源码内容和 SHA-256。这个包包含原生插件源码。部署时由匹配引擎的构建工具为目标系统和 CPU 架构编译原生库。无需给玩家分发插件。
+
+原生编译阶段只提供源码。默认配置和领地核心配方保存在 `horizon/data/purtmarsarea/`，修改后从仓库根目录执行 `python3 scripts/generate_horizon_defaults.py` 同步到 `horizon/src/defaults.rs`。打包前会核对两份内容，现有服务器的 `plugins/PurtmarsArea/config.yml` 保持不变。
+
+如需在本机检查原生编译，指定一个新的 SDK 输出目录。已有同提交、同平台的专用服务端 SDK 时可直接执行第二条命令。
+
+```sh
+(cd "$HORIZON" && python3 tools/prebuilt_game.py build "$SDK_DIR" --server)
+python3 scripts/package_horizon.py "$HORIZON" --server-sdk "$SDK_DIR"
+```
+
+`--server-sdk` 同时生成 `horizon/target/horizon-mod/native/<引擎提交前12位>/server/` 下的本机动态库。正式导出还需要同版本的引擎运行库、原生插件清单和合法取得的游戏资源。更换引擎提交要同步更新插件锁定值并重新编译。
+
+## 单独导出服务端
+
+先准备可运行的 `horizon-launcher`、Rustup、Python 3.11 或更新版本、JDK 25、兼容的 Minecraft Java Edition 26.4.1 客户端安装和对应的 26.4.1 服务端 JAR。使用绝对路径设置 `MINECRAFT_DIR` 及 `SERVER_JAR`。
+
+```sh
+cd "$HORIZON"
 export RUSTUP_TOOLCHAIN="$(cat tools/ci/rust-version)"  # 1.99.1
 rustup toolchain install "$RUSTUP_TOOLCHAIN"
 rustup component add rust-src --toolchain "$RUSTUP_TOOLCHAIN"
 rustup target add wasm32-unknown-unknown --toolchain "$RUSTUP_TOOLCHAIN"
 
 cargo build --release --locked -p horizon-game --bin horizon-client --no-default-features
-cargo build --release --locked -p horizon-client-lib --bin horizon-ctl
+cargo build --release --locked -p horizon-ctl --bin horizon-ctl
 cargo build --release --locked -p horizon-prepare -p horizon-server
 cargo run --release --locked -p cargo-horizon-mod -- wasm-std "$PWD/target/release/horizon-wasm-std.wasm"
 ```
@@ -47,17 +66,9 @@ HORIZON_LAUNCHER_DEVELOPER_SDK="$SDK_DIR" horizon-launcher native-build "$MOD_DI
 target/release/horizon-server --dir "$SERVER_DIR" config set "engine.path=$EXPORT_DIR/horizon-engine"
 ```
 
-如果服务目录已经显式设置 `engine.resources`，请确认它仍指向兼容的 26.3 资源。新导出目录的资源位于 `$EXPORT_DIR/.local/horizon-client/26.3`。
+如果服务目录已经显式设置 `engine.resources`，请确认它仍指向兼容的 26.4.1 资源。新导出目录的资源位于 `$EXPORT_DIR/.local/horizon-client/26.4.1`。
 
-随后按服务端维护流程重启进程。通过受访问密钥保护的 `GET /api/v1/mods` 核对加载的 `purtmarsarea` ID。开发版的提交要求严格匹配。Horizon.2 源码包对应服务端预览版 `pigeon-horizon-v0.1.0-preview.1`，Horizon.1 源码包对应原上游提交。
-
-在工作区对照同一提交的 API 源码执行测试：
-
-```sh
-mkdir -p .horizon/sdk
-ln -s /absolute/path/to/pigeon-horizon .horizon/sdk/api
-cargo test --locked
-```
+随后按服务端维护流程重启进程。通过受访问密钥保护的 `GET /api/v1/mods` 核对加载的 `purtmarsarea` ID。开发版的提交要求严格匹配。
 
 构建流程见匹配引擎仓库中的 `docs/modding/src/how-to/native-mods/07-local-developer-builds.md` 和 `docs/modding/src/how-to/native-mods/12-standalone-server-export.md`。
 
@@ -129,4 +140,4 @@ SDK 和引擎均须使用清单 `[native]` 中锁定的 Horizon 提交。每条�
 | 世界保护 | 火与流体、活塞、自然生物生成、海绵逐方块吸水、漏斗和漏斗矿车的传输与吸入、发射器和投掷器、爆炸、下落方块。压力板、绊线、木按钮和大垂滴叶的踩踏按触发实体检查，红石电平另行检查。末影人、兔子、蠹虫、船及弹射物改变方块前检查建造权限，包括紫颂花、饰纹陶罐、滴水石和叶片倾斜。树木、巨型蘑菇、骨粉造成的次级变更，以及草地、藤蔓、竹子、幽匿和滴水石等扩散逐目标检查。核心还检查邻居通知和形状更新。Slimefun 工位同时检查输入发射器，包括洗矿机和压力机的上层发射器 |
 | 载具回退 | 其他插件可更改回退的坐标、朝向及目的世界。跨世界时逐个检查载具及乘客的权限，保留获准乘客的座位。载具回退被拒后卸下直接乘客，并单独检查首位被拒乘客能否返回。客户端驱动船只或坐骑时，达到 Paper 的距离或视角变化阈值即检查驾驶员的跨格移动权限。船只随后在服务端 tick 检查乘客 |
 
-Rust 测试覆盖边界与重叠、权限与玩家改名、旧存档迁移、存储失败后的保护、爆炸预判、粒子采样、下落方块来源、伤害责任、生长筛选和压力机结构。引擎使用实际 26.3 方块资源验证生长与施肥的逐方块拦截、坐骑库存位置、漏斗矿车移动子步的端点和物品保留、被拒绝入境时矿车停回原位并保留座位、压力板与叶片的实体触发、船撞睡莲及弹射物命中的掉落。Horizon.12 曾与 PigeonAuth、Slimefun 在同一服务端进行 26.3 客户端联测，领地部分记录了 22 个用例，新加入的插件间领地事件需随新引擎提交联测。
+Rust 测试覆盖边界与重叠、权限与玩家改名、旧存档迁移、存储失败后的保护、爆炸预判、粒子采样、下落方块来源、伤害责任、生长筛选和压力机结构。历史记录中，旧引擎使用 26.3 方块资源验证生长与施肥的逐方块拦截、坐骑库存位置、漏斗矿车移动子步的端点和物品保留、被拒绝入境时矿车停回原位并保留座位、压力板与叶片的实体触发、船撞睡莲及弹射物命中的掉落。Horizon.12 曾与 PigeonAuth、Slimefun 在同一服务端进行 26.3 客户端联测，领地部分记录了 22 个用例，新加入的插件间领地事件需随新引擎提交联测。

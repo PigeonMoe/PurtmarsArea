@@ -4,6 +4,7 @@ mod area_events;
 mod combat;
 mod commands;
 mod cores;
+mod defaults;
 mod menu;
 mod model;
 mod permissions;
@@ -28,7 +29,7 @@ use service::{Actor, Service};
 use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
 
-const STARTER_RECIPE: &[u8] = include_bytes!("../data/purtmarsarea/starter_recipe.json");
+const STARTER_RECIPE: &[u8] = defaults::STARTER_RECIPE.as_bytes();
 
 #[derive(Default)]
 struct Mod {
@@ -56,20 +57,10 @@ impl Hooks for Mod {
         );
     }
 
-    #[cfg(feature = "sdk-26-4")]
     fn permission_gather_server_nodes(
         &self,
         host: &dyn ServerHost,
         event: &mut mod_api::PermissionGatherServerNodesEvent<'_>,
-    ) {
-        permissions::register(self, host, event.nodes);
-    }
-
-    #[cfg(not(feature = "sdk-26-4"))]
-    fn permission_gather_nodes(
-        &self,
-        host: &dyn ServerHost,
-        event: &mut mod_api::PermissionGatherNodesEvent<'_>,
     ) {
         permissions::register(self, host, event.nodes);
     }
@@ -1200,9 +1191,6 @@ impl Hooks for Mod {
         let Some(player) = host.players().acting_player() else {
             return Flow::Continue;
         };
-        #[cfg(not(feature = "sdk-26-4"))]
-        let dimension = host.dimension();
-        #[cfg(feature = "sdk-26-4")]
         let dimension = event.dimension;
         let pos = block_position(event.pos);
         if event.kind == "minecraft:player" {

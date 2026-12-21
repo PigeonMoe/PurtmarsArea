@@ -19,15 +19,12 @@ def main():
     parser.add_argument("checkout", type=Path, help="Horizon source root")
     parser.add_argument("--test", action="store_true", help="run unit tests after compilation")
     parser.add_argument("--locked", action="store_true", help="reject dependency changes")
-    parser.add_argument("--sdk-26-4", action="store_true", help="check the 26.4 adapters")
     args = parser.parse_args()
     api = args.checkout.resolve() / "crates/horizon-mod-api"
     if not (api / "Cargo.toml").is_file():
         parser.error(f"Missing {api / 'Cargo.toml'}")
 
     cmd = ["cargo", "test"] if args.test else ["cargo", "check", "--tests"]
-    if args.sdk_26_4:
-        cmd.extend(["--features", "sdk-26-4"])
     if args.locked:
         cmd.append("--locked")
     cmd.append("--message-format=short")
