@@ -1,8 +1,14 @@
 use crate::{Mod, actor, data_path, service::Actor, store::Store};
+#[cfg(feature = "sdk-26-4")]
 use mod_api::{
-    PermissionContextKey, PermissionContexts, PermissionNode, PermissionNodeRegistration,
-    PermissionTarget, PlayerRef, ServerHost,
+    NodeDefault, PermissionContext, PermissionDeclaration as PermissionNodeRegistration,
+    PermissionLevel, PermissionRead, PermissionValue, PermissionValueType,
 };
+#[cfg(not(feature = "sdk-26-4"))]
+use mod_api::{
+    PermissionContextKey, PermissionContexts, PermissionNodeRegistration, PermissionTarget,
+};
+use mod_api::{PermissionNode, PlayerRef, ServerHost};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -11,6 +17,7 @@ pub const BYPASS: &str = "purtmarsarea.bypass";
 pub const CREATE: &str = "purtmarsarea.create";
 const WORLD_PREFIX: &str = "purtmarsarea.bypass.";
 // The tree is first built before the joining player has an online handle.
+#[cfg(not(feature = "sdk-26-4"))]
 const JOIN_LEVEL: PermissionContextKey<i64> =
     PermissionContextKey::new("purtmarsarea.join_operator_level");
 
@@ -82,6 +89,7 @@ pub(super) fn register_worlds<'a>(
     }
 }
 
+#[cfg(not(feature = "sdk-26-4"))]
 fn declare(modification: &Mod, name: String, nodes: &mut Vec<PermissionNodeRegistration>) {
     let service = modification.service.clone();
     let contexts = (name == ADMIN).then(|| JOIN_LEVEL.key());
@@ -104,7 +112,9 @@ fn declare(modification: &Mod, name: String, nodes: &mut Vec<PermissionNodeRegis
     ));
 }
 
-fn query(host: &dyn ServerHost, node: PermissionNode<bool>, player: PlayerRef) -> bool {
+#[cfg(not(feature = "sdk-26-4"))]
+fn query(_: &Mod, host: &dyn ServerHost, name: &str, player: PlayerRef) -> bool {
+    let node = PermissionNode::<bool>::owned(name.to_owned());
     matches!(
         node.query(
             host,
@@ -115,7 +125,8 @@ fn query(host: &dyn ServerHost, node: PermissionNode<bool>, player: PlayerRef) -
     )
 }
 
-pub fn command_tree_admin(host: &dyn ServerHost, uuid: u128, level: u8) -> bool {
+#[cfg(not(feature = "sdk-26-4"))]
+pub fn command_tree_admin(_: &Mod, host: &dyn ServerHost, uuid: u128, level: u8) -> bool {
     let mut contexts = PermissionContexts::default();
     contexts.insert(&JOIN_LEVEL, i64::from(level));
     matches!(
@@ -124,15 +135,105 @@ pub fn command_tree_admin(host: &dyn ServerHost, uuid: u128, level: u8) -> bool 
     )
 }
 
-pub fn admin_actor(host: &dyn ServerHost, player: PlayerRef) -> Option<Actor> {
+// The native registry uses ASCII segments. Preserve legacy configuration keys
+// for worlds such as "pack:sky/islands" and expose a reversible, disjoint key
+// to the server when that name cannot be registered literally.
+#[cfg(feature = "sdk-26-4")]
+fn server_node(name: &str) -> Option<PermissionNode> {
+    let key = if mod_api::check_node_name(name).is_ok() {
+        name.to_owned()
+    } else {
+        use std::fmt::Write;
+        let mut encoded = String::from("purtmarsarea.world_key.");
+        for byte in name.strip_prefix(WORLD_PREFIX)?.bytes() {
+            write!(encoded, "{byte:02x}").ok()?;
+        }
+        mod_api::check_node_name(&encoded).ok()?;
+        encoded
+    };
+    Some(PermissionNode::new(key, PermissionValueType::Boolean))
+}
+
+#[cfg(feature = "sdk-26-4")]
+fn declare(_: &Mod, name: String, nodes: &mut Vec<PermissionNodeRegistration>) {
+    if let Some(node) = server_node(&name) {
+        let level = if name == CREATE {
+            PermissionLevel::All
+        } else {
+            PermissionLevel::Moderators
+        };
+        nodes.push(PermissionNodeRegistration {
+            node,
+            default: NodeDefault::Level(level),
+        });
+    }
+}
+
+#[cfg(feature = "sdk-26-4")]
+fn resolve(
+    modification: &Mod,
+    host: &dyn ServerHost,
+    uuid: u128,
+    name: &str,
+    join: Option<u8>,
+) -> bool {
+    let Some(node) = server_node(name) else {
+        return false;
+    };
+    let contexts = join.map(|level| {
+        PermissionContext::new(
+            "purtmarsarea.join_operator_level",
+            PermissionValue::Integer(i64::from(level)),
+        )
+    });
+    let Ok(PermissionRead {
+        value: PermissionValue::Boolean(granted),
+        builtin,
+    }) = host.permission_query_read(&node, uuid, contexts.as_slice())
+    else {
+        return false;
+    };
+    // Per-player overrides are the plugin's default policy only. A custom
+    // answer, missing node, stale handle or failed provider must take priority.
+    if !builtin {
+        return granted;
+    }
+    let fallback = join
+        .filter(|_| host.player(uuid).is_none())
+        .map_or(granted, |level| level > 0);
+    let service = modification.service();
+    service.config.as_ref().map_or(fallback, |config| {
+        config
+            .settings
+            .permission(Uuid::from_u128(uuid), name, fallback)
+    })
+}
+
+#[cfg(feature = "sdk-26-4")]
+fn query(modification: &Mod, host: &dyn ServerHost, name: &str, player: PlayerRef) -> bool {
+    host.player(player.uuid()) == Some(player)
+        && resolve(modification, host, player.uuid(), name, None)
+}
+
+#[cfg(feature = "sdk-26-4")]
+pub fn command_tree_admin(
+    modification: &Mod,
+    host: &dyn ServerHost,
+    uuid: u128,
+    level: u8,
+) -> bool {
+    resolve(modification, host, uuid, ADMIN, Some(level))
+}
+
+pub fn admin_actor(modification: &Mod, host: &dyn ServerHost, player: PlayerRef) -> Option<Actor> {
     let mut actor = actor(host, player)?;
-    actor.named.admin = Some(query(host, PermissionNode::new(ADMIN), player));
+    actor.named.admin = Some(query(modification, host, ADMIN, player));
     Some(actor)
 }
 
-pub fn bypass_actor(host: &dyn ServerHost, player: PlayerRef) -> Option<Actor> {
+pub fn bypass_actor(modification: &Mod, host: &dyn ServerHost, player: PlayerRef) -> Option<Actor> {
     let mut actor = actor(host, player)?;
-    actor.named.bypass = Some(query(host, PermissionNode::new(BYPASS), player));
+    actor.named.bypass = Some(query(modification, host, BYPASS, player));
     Some(actor)
 }
 
@@ -152,16 +253,16 @@ pub fn creation_actor(
             .is_some_and(|config| config.settings.enable_world.contains(world));
         (world.to_owned(), enabled)
     };
-    actor.named.create = Some(query(host, PermissionNode::new(CREATE), player));
+    actor.named.create = Some(query(modification, host, CREATE, player));
     if actor.named.create == Some(true) {
         if !enabled {
-            let allowed = query(host, PermissionNode::owned(world_node(&world)), player);
+            let allowed = query(modification, host, &world_node(&world), player);
             actor.named.world = Some((world, allowed));
             if !allowed {
                 return Some(actor);
             }
         }
-        actor.named.admin = Some(query(host, PermissionNode::new(ADMIN), player));
+        actor.named.admin = Some(query(modification, host, ADMIN, player));
     }
     Some(actor)
 }

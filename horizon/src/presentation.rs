@@ -10,7 +10,16 @@ pub fn occupation(host: &mut dyn ServerHost, player: PlayerRef, owner: &str) {
     let subtitle = colored("已被 ", "gray")
         .append(colored(owner, "white"))
         .append(colored(" 占领.", "gray"));
+    #[cfg(not(feature = "sdk-26-4"))]
     let _ = player.title(host, &title, &subtitle, [10, 40, 10]);
+    #[cfg(feature = "sdk-26-4")]
+    if title.validate_depth().is_ok()
+        && subtitle.validate_depth().is_ok()
+        && player.title_times(host, 10, 40, 10)
+        && matches!(player.subtitle(host, subtitle), Ok(true))
+    {
+        let _ = player.title(host, title);
+    }
 }
 
 pub fn colored(value: &str, color: &str) -> Text {

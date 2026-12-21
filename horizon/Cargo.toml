@@ -4,6 +4,9 @@ version = "2.1.1-horizon.30"
 edition = "2024"
 publish = false
 
+[features]
+sdk-26-4 = []
+
 [dependencies]
 horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
 serde = { version = "=1.0.229", features = ["derive"] }

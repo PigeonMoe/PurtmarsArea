@@ -119,14 +119,16 @@ mod movement;
 mod entity_interaction_host {
     use mod_api::{
         Backend, BackendMut, BackendMutRef, BackendRef, EntityRef, Host, Identifier, LivingRef,
-        PermissionContexts, PermissionKey, PermissionQueryError, PermissionTarget, PermissionValue,
-        PlayerRef, Players, ServerHost, Text, TextFormError,
+        PermissionValue, PlayerRef, Players, ServerHost, Text, TextFormError,
         prelude::{
             ConfigHost, EntitiesBackend, EntitiesHost, LivingHost, PlayersBackend,
-            PlayersBackendMut, PlayersClientBackend, PlayersHost, PlayersServerHost, ServicesServerHost,
+            PlayersBackendMut, PlayersClientBackend, PlayersHost, PlayersServerHost,
+            ServicesServerHost,
         },
         testing::FakeHost,
     };
+    #[cfg(not(feature = "sdk-26-4"))]
+    use mod_api::{PermissionContexts, PermissionKey, PermissionQueryError, PermissionTarget};
 
     pub(super) const STAND: u32 = 31;
     pub(super) const PIG: u32 = 32;
@@ -135,6 +137,9 @@ mod entity_interaction_host {
         pub(super) batches: Vec<usize>,
         pub(super) fake: FakeHost,
         pub(super) position: [f64; 3],
+        #[cfg(feature = "sdk-26-4")]
+        pub(super) permissions: Option<super::named_policy::Policy>,
+        #[cfg(not(feature = "sdk-26-4"))]
         pub(super) permissions: Option<Box<dyn mod_api::__private::ServerPermissions>>,
     }
 
@@ -217,6 +222,22 @@ mod entity_interaction_host {
         }
     }
     impl PlayersServerHost for TestHost {
+        #[cfg(feature = "sdk-26-4")]
+        fn permission_query_read(
+            &self,
+            node: &mod_api::PermissionNode,
+            uuid: u128,
+            _: &[mod_api::PermissionContext],
+        ) -> Result<mod_api::PermissionRead, mod_api::PermissionError> {
+            if let Some(policy) = &self.permissions {
+                return policy.answer(node, uuid);
+            }
+            Ok(mod_api::PermissionRead {
+                value: PermissionValue::Boolean(node.name == crate::permissions::CREATE),
+                builtin: true,
+            })
+        }
+        #[cfg(not(feature = "sdk-26-4"))]
         fn permission_value(
             &self,
             node: &PermissionKey,
@@ -242,6 +263,19 @@ mod entity_interaction_host {
     mod_api::impl_server_host_areas!(TestHost, except(mod_state, players, services));
     impl BackendMut for TestHost {}
     impl PlayersBackendMut for TestHost {
+        #[cfg(feature = "sdk-26-4")]
+        fn player_title_times(&mut self, _: PlayerRef, _: i32, _: i32, _: i32) -> bool {
+            true
+        }
+        #[cfg(feature = "sdk-26-4")]
+        fn player_subtitle(&mut self, _: PlayerRef, _: Text) -> Result<bool, TextFormError> {
+            Ok(true)
+        }
+        #[cfg(feature = "sdk-26-4")]
+        fn player_title(&mut self, _: PlayerRef, _: Text) -> Result<bool, TextFormError> {
+            Ok(true)
+        }
+        #[cfg(not(feature = "sdk-26-4"))]
         fn player_title(
             &mut self,
             _: PlayerRef,
@@ -553,12 +587,21 @@ fn mob_swings_reach_damage_without_reporting_a_denial_at_click_time() {
             (24, "minecraft:item_frame", true),
         ] {
             let mut canceled = false;
+            #[cfg(not(feature = "sdk-26-4"))]
             mod_api::dispatch_attack_entity(&mut host, id, kind, [0.0, 64.0, 0.0], &mut canceled);
+            #[cfg(feature = "sdk-26-4")]
+            mod_api::dispatch_attack_entity(
+                &mut host,
+                "minecraft:overworld",
+                id,
+                kind,
+                [0.0, 64.0, 0.0],
+                &mut canceled,
+            );
             assert_eq!(canceled, denied, "{kind}");
         }
     });
 }
-
 
 #[test]
 fn armor_stand_swings_report_only_damage_reaching_the_damage_hook() {
@@ -609,8 +652,21 @@ fn armor_stand_swings_report_only_damage_reaching_the_damage_hook() {
     let mods = [ModEntry::new("purtmarsarea", Box::new(plugin))].into();
     mod_api::testing::with_dispatch(mods, || {
         let mut canceled = false;
+        #[cfg(not(feature = "sdk-26-4"))]
         mod_api::dispatch_attack_entity(&mut host, STAND as i32, target, inside, &mut canceled);
-        assert!(!canceled, "a swing has not passed the stand's immunity checks");
+        #[cfg(feature = "sdk-26-4")]
+        mod_api::dispatch_attack_entity(
+            &mut host,
+            dimension,
+            STAND as i32,
+            target,
+            inside,
+            &mut canceled,
+        );
+        assert!(
+            !canceled,
+            "a swing has not passed the stand's immunity checks"
+        );
         assert!(admitted.lock().unwrap().denials.is_empty());
 
         let damage = |player, position| {
@@ -2215,6 +2271,8 @@ fn paper_blast_filters_at_high_priority_and_reports_only_the_block_phase() {
             &mut host,
             WORLD,
             [4.0, 64.5, 0.5],
+            #[cfg(feature = "sdk-26-4")]
+            None,
             &mut Vec::new(),
             &mut legacy,
         );
@@ -2743,6 +2801,7 @@ fn boundary_particles_keep_paper_edges_range_and_budget() {
     assert!(!crate::presentation::boundary_points([&tall].into_iter(), [0.0, 300.0, 0.0], &settings).is_empty());
 }
 
+#[cfg(not(feature = "sdk-26-4"))]
 mod named_policy {
     use super::{GUEST, entity_interaction_host::TestHost};
     use crate::permissions::{self, ADMIN, BYPASS, CREATE};
@@ -2818,6 +2877,76 @@ mod named_policy {
     }
 }
 
+#[cfg(feature = "sdk-26-4")]
+mod named_policy {
+    use super::{GUEST, entity_interaction_host::TestHost};
+    use crate::permissions::{self, ADMIN, BYPASS, CREATE};
+    use mod_api::{NodeDefault, PermissionError, PermissionNode, PermissionRead, PermissionValue};
+    use std::collections::BTreeMap;
+
+    pub(super) struct Policy {
+        rules: BTreeMap<PermissionNode, NodeDefault>,
+        custom: bool,
+    }
+
+    impl Policy {
+        pub(super) fn answer(
+            &self,
+            node: &PermissionNode,
+            uuid: u128,
+        ) -> Result<PermissionRead, PermissionError> {
+            let default = self.rules.get(node).ok_or(PermissionError::Unregistered)?;
+            let guest = uuid == GUEST.as_u128();
+            let builtin = matches!(default, NodeDefault::Level(mod_api::PermissionLevel::All));
+            let grant = if self.custom {
+                match node.name.as_str() {
+                    ADMIN if guest => return Err(PermissionError::HandlerFailed),
+                    BYPASS => guest,
+                    CREATE => !guest,
+                    "purtmarsarea.bypass.world_nether" => true,
+                    _ => builtin,
+                }
+            } else {
+                builtin
+            };
+            Ok(PermissionRead {
+                value: PermissionValue::Boolean(grant),
+                builtin: !self.custom,
+            })
+        }
+    }
+
+    pub(super) fn attach(host: &mut TestHost, plugin: &crate::Mod, policy: Option<&str>) {
+        let service = plugin.service();
+        let settings = &service.config.as_ref().unwrap().settings;
+        let mut declarations = Vec::new();
+        permissions::register_worlds(
+            plugin,
+            settings,
+            [
+                "minecraft:overworld",
+                "minecraft:the_nether",
+                "pack:sky/islands",
+            ],
+            &mut declarations,
+        );
+        let mut rules = BTreeMap::new();
+        for entry in declarations {
+            assert!(mod_api::check_node_name(&entry.node.name).is_ok());
+            assert!(rules.insert(entry.node, entry.default).is_none());
+        }
+        assert!(
+            rules
+                .keys()
+                .any(|node| node.name.starts_with("purtmarsarea.world_key."))
+        );
+        host.permissions = Some(Policy {
+            rules,
+            custom: policy == Some("test.policy"),
+        });
+    }
+}
+
 #[test]
 fn named_policy_controls_the_command_tree_execution_protection_and_creation() {
     use crate::permissions;
@@ -2829,9 +2958,10 @@ fn named_policy_controls_the_command_tree_execution_protection_and_creation() {
     };
     use named_policy::attach;
 
-    fn hidden(host: &TestHost, player: u128, permission: u8) -> Vec<String> {
+    fn hidden(plugin: &crate::Mod, host: &TestHost, player: u128, permission: u8) -> Vec<String> {
         let mut literals = Vec::new();
         crate::commands::hide_literals(
+            plugin,
             host,
             &mut PlayerCommandLiteralsSentEvent {
                 player,
@@ -2912,9 +3042,9 @@ fn named_policy_controls_the_command_tree_execution_protection_and_creation() {
     };
 
     attach(&mut host, &plugin, None);
-    assert!(!hidden(&host, 20, 4).contains(&"pa status".into()));
-    assert!(hidden(&host, 20, 0).contains(&"pa status".into()));
-    assert!(!hidden(&host, GUEST.as_u128(), 0).contains(&"pa status".into()));
+    assert!(!hidden(&plugin, &host, 20, 4).contains(&"pa status".into()));
+    assert!(hidden(&plugin, &host, 20, 0).contains(&"pa status".into()));
+    assert!(!hidden(&plugin, &host, GUEST.as_u128(), 0).contains(&"pa status".into()));
 
     host.fake.join(GUEST.as_u128(), 12).name = "Guest".into();
     host.fake.join(OWNER.as_u128(), 11).name = "Owner".into();
@@ -2948,7 +3078,7 @@ fn named_policy_controls_the_command_tree_execution_protection_and_creation() {
     );
 
     attach(&mut host, &plugin, Some("test.policy"));
-    assert!(hidden(&host, GUEST.as_u128(), 4).contains(&"pa status".into()));
+    assert!(hidden(&plugin, &host, GUEST.as_u128(), 4).contains(&"pa status".into()));
     assert_eq!(completions(&plugin, &host), ["help"]);
     assert_eq!(status(&plugin, &mut host).unwrap_err(), "需要管理员权限");
     assert_eq!(

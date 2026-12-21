@@ -78,8 +78,12 @@ pub fn register(commands: &mut Vec<Command>) {
     }
 }
 
-pub fn hide_literals(host: &dyn ServerHost, event: &mut PlayerCommandLiteralsSentEvent<'_>) {
-    let admin = permissions::command_tree_admin(host, event.player, event.permission);
+pub fn hide_literals(
+    modification: &Mod,
+    host: &dyn ServerHost,
+    event: &mut PlayerCommandLiteralsSentEvent<'_>,
+) {
+    let admin = permissions::command_tree_admin(modification, host, event.player, event.permission);
     for root in ROOTS {
         for hidden in RETIRED_OCCUPATION_COMMANDS {
             event.hidden_literals.push(format!("{root} {hidden}"));
@@ -114,7 +118,7 @@ pub fn complete(modification: &Mod, host: &dyn ServerHost, event: &mut TabComple
     let Some(player) = host.player(event.player) else {
         return;
     };
-    let Some(actor) = permissions::admin_actor(host, player) else {
+    let Some(actor) = permissions::admin_actor(modification, host, player) else {
         return;
     };
     let admin = actor.named.admin == Some(true);
@@ -195,7 +199,7 @@ pub fn run(
     }
     let (player_actor, admin) = match *event.source {
         CommandSource::Player { player, .. } => {
-            let actor = permissions::admin_actor(host, player);
+            let actor = permissions::admin_actor(modification, host, player);
             let admin = actor
                 .as_ref()
                 .is_some_and(|actor| actor.named.admin == Some(true));

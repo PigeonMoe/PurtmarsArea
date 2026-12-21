@@ -184,7 +184,7 @@ pub fn open(
     player: PlayerRef,
     page: Page,
 ) -> Result<(), String> {
-    let actor = permissions::admin_actor(host, player).ok_or("无法读取玩家身份")?;
+    let actor = permissions::admin_actor(modification, host, player).ok_or("无法读取玩家身份")?;
     let view = {
         let service = modification.service();
         let config = service.ready()?;
@@ -496,7 +496,7 @@ fn perform(
     click: Click,
     action: Action,
 ) -> Result<(), String> {
-    let actor = permissions::admin_actor(host, player).ok_or("无法读取玩家身份")?;
+    let actor = permissions::admin_actor(modification, host, player).ok_or("无法读取玩家身份")?;
     let next = match action {
         Action::Close => {
             host.close_menu(player.uuid());
@@ -725,7 +725,7 @@ fn begin_member_input(
     player: PlayerRef,
     area: Uuid,
 ) -> Result<(), String> {
-    let actor = permissions::admin_actor(host, player).ok_or("无法读取玩家身份")?;
+    let actor = permissions::admin_actor(modification, host, player).ok_or("无法读取玩家身份")?;
     let (dimension, pos) = location(host, player)?;
     let (session, seconds) = {
         let service = modification.service();
@@ -801,7 +801,7 @@ fn accept_member_input(
     session: &MemberInput,
     input: &str,
 ) -> Result<(), String> {
-    let actor = permissions::admin_actor(host, player).ok_or("无法读取玩家身份")?;
+    let actor = permissions::admin_actor(modification, host, player).ok_or("无法读取玩家身份")?;
     let (dimension, pos) = location(host, player)?;
     let mut service = modification.service();
     if dimension != session.dimension

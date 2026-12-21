@@ -56,6 +56,16 @@ impl Hooks for Mod {
         );
     }
 
+    #[cfg(feature = "sdk-26-4")]
+    fn permission_gather_server_nodes(
+        &self,
+        host: &dyn ServerHost,
+        event: &mut mod_api::PermissionGatherServerNodesEvent<'_>,
+    ) {
+        permissions::register(self, host, event.nodes);
+    }
+
+    #[cfg(not(feature = "sdk-26-4"))]
     fn permission_gather_nodes(
         &self,
         host: &dyn ServerHost,
@@ -147,7 +157,7 @@ impl Hooks for Mod {
         host: &mut dyn ServerHost,
         event: &mut mod_api::PlayerCommandLiteralsSentEvent<'_>,
     ) {
-        commands::hide_literals(host, event);
+        commands::hide_literals(self, host, event);
     }
 
     fn tab_complete(&self, host: &mut dyn ServerHost, event: &mut mod_api::TabCompleteEvent<'_>) {
@@ -1190,7 +1200,10 @@ impl Hooks for Mod {
         let Some(player) = host.players().acting_player() else {
             return Flow::Continue;
         };
+        #[cfg(not(feature = "sdk-26-4"))]
         let dimension = host.dimension();
+        #[cfg(feature = "sdk-26-4")]
+        let dimension = event.dimension;
         let pos = block_position(event.pos);
         if event.kind == "minecraft:player" {
             let source_pos = player.entity().block_position(host);
@@ -1259,7 +1272,7 @@ impl Hooks for Mod {
             return Flow::Continue;
         };
         let owner = player_entity(host, event.owner)
-            .and_then(|player| permissions::bypass_actor(host, player));
+            .and_then(|player| permissions::bypass_actor(self, host, player));
         let flag = combat::target_flag(event.entity_kind, living);
         let mut service = self.service();
         if service.store.is_none() {
@@ -1503,7 +1516,7 @@ impl Mod {
         pos: Point,
         old_state: mod_api::BlockState,
     ) -> Result<(), String> {
-        let actor = permissions::admin_actor(host, player).ok_or("无法读取玩家身份")?;
+        let actor = permissions::admin_actor(self, host, player).ok_or("无法读取玩家身份")?;
         let level = player.level(host).ok_or("无法读取当前维度")?;
         let drop = {
             let service = self.service();
@@ -1635,7 +1648,7 @@ impl Mod {
         // The default permission handler reads this same service. Never query it under the lock.
         let Some(actor) = host
             .player(rider)
-            .and_then(|player| permissions::bypass_actor(host, player))
+            .and_then(|player| permissions::bypass_actor(self, host, player))
         else {
             return false;
         };
@@ -1658,7 +1671,7 @@ impl Mod {
         if self.service().store.is_none() {
             return Flow::Continue;
         }
-        let Some(actor) = permissions::bypass_actor(host, player) else {
+        let Some(actor) = permissions::bypass_actor(self, host, player) else {
             return Flow::Continue;
         };
         let notice = {
