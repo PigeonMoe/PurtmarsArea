@@ -68,12 +68,10 @@ impl Hooks for Mod {
     fn server_started(&self, host: &mut dyn ServerHost, event: &mut ServerStartedEvent) {
         if event.dedicated {
             let mut service = self.service();
-            service.start_validated(data_path(), |config| cores::validate(host, config));
-            if let Some(world) = host.world_dir()
-                && let Err(error) = service.seed_known(&host.instance_dir(), &world)
-            {
-                eprintln!("[PurtmarsArea] 无法读取服务器用户缓存：{error}");
-            }
+            service.start_store(store::Store::server(host), |config| {
+                cores::validate(host, config)
+            });
+            service.clock_millis = host.server_monotonic_millis();
             service.slimefun_loaded = self
                 .slimefun_loaded
                 .load(std::sync::atomic::Ordering::Relaxed);
@@ -93,7 +91,11 @@ impl Hooks for Mod {
     }
 
     fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent) {
-        if matches!(event.phase, mod_api::ServerTickPhase::ServerTickStart { .. }) {
+        if matches!(
+            event.phase,
+            mod_api::ServerTickPhase::ServerTickStart { .. }
+        ) {
+            self.service().clock_millis = host.server_monotonic_millis();
             menu::run_clicks(self, host);
         }
         if matches!(event.phase, mod_api::ServerTickPhase::ServerTickEnd { .. }) {
@@ -216,7 +218,7 @@ impl Hooks for Mod {
         let uuid = Uuid::from_u128(event.player);
         let mut service = self.service();
         if let Err(error) = service.remember(uuid, event.name) {
-            eprintln!("[PurtmarsArea] 无法绑定旧领地账号：{error}");
+            mod_api::log_info(&format!("[PurtmarsArea] 无法绑定旧领地账号：{error}"));
         }
     }
 
@@ -1586,7 +1588,7 @@ impl Mod {
             (leave, enter, occupation)
         };
         if let Err(error) = area_events::notify_transition(host, leave, enter) {
-            eprintln!("[PurtmarsArea] {error}");
+            mod_api::log_info(&format!("[PurtmarsArea] {error}"));
         }
         if let Some(owner) = occupation {
             presentation::occupation(host, player, &owner);
@@ -1693,12 +1695,6 @@ impl Mod {
         };
         self.check(host, player, &dimension.to_string(), pos, flag)
     }
-}
-
-fn data_path() -> std::path::PathBuf {
-    std::env::var_os("PURTMARSAREA_DATA_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| "plugins/PurtmarsArea".into())
 }
 
 fn actor(host: &dyn mod_api::Host, player: PlayerRef) -> Option<Actor> {

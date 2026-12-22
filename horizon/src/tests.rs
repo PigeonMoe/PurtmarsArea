@@ -1964,8 +1964,8 @@ fn locked_right_clicks_deny_both_hands_on_cores_and_wilderness_for_guests_and_ad
     );
     assert!(service.menus.is_empty());
     drop(service);
-    std::thread::sleep(std::time::Duration::from_millis(1002));
     let mut service = plugin.service();
+    service.clock_millis += 1002;
     assert!(service.deny_locked_block_click(
         GUEST,
         "minecraft:overworld",
@@ -2625,24 +2625,53 @@ fn first_join_binds_legacy_owner_and_member_and_keeps_uuid_after_rename() {
 }
 
 #[test]
-fn usercache_migration_requires_a_matching_playerdata_record() {
+fn verified_cache_seeds_once_and_does_not_restore_renamed_players() {
     let dir = tempfile::tempdir().unwrap();
-    let world = dir.path().join("world");
-    let data = world.join("players/data");
-    fs::create_dir_all(&data).unwrap();
-    fs::write(data.join(format!("{OWNER}.dat")), []).unwrap();
     fs::write(
-        dir.path().join("usercache.json"),
-        format!(
-            r#"[{{"name":"Owner","uuid":"{OWNER}"}},{{"name":"NeverJoined","uuid":"{GUEST}"}}]"#
-        ),
+        dir.path().join("verified-players.json"),
+        format!(r#"{{"owner":["{OWNER}","Owner"]}}"#),
     )
     .unwrap();
     let mut service = Service::default();
-    service.start(dir.path().join("plugin"));
-    service.seed_known(dir.path(), &world).unwrap();
+    service.start(dir.path().into());
     assert_eq!(service.known_players["owner"].0, OWNER);
-    assert!(!service.known_players.contains_key("neverjoined"));
+    service.remember(OWNER, "NewOwner").unwrap();
+    service.start(dir.path().into());
+    assert!(!service.known_players.contains_key("owner"));
+    assert_eq!(service.known_players["newowner"].0, OWNER);
+}
+
+#[test]
+fn missing_primary_with_a_backup_locks_until_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let backup = dir.path().join("areas.yml.bak");
+    fs::write(&backup, "schema: 3\nareas: {}\n").unwrap();
+    let mut service = Service::default();
+    service.start(dir.path().into());
+    assert!(service.ready().is_err());
+    assert!(!service.natural("minecraft:overworld", [10, 64, 10], Flag::Build));
+    assert!(service.save().is_err());
+    assert!(!dir.path().join("areas.yml").exists());
+    fs::copy(&backup, dir.path().join("areas.yml")).unwrap();
+    service.reload(|_| Ok(())).unwrap();
+    assert!(service.ready().is_ok());
+}
+
+#[test]
+fn host_clock_rate_limits_notices_independently_of_tick_rate() {
+    let mut service = Service::default();
+    let claim = area(7, [1, 64, 1], 4);
+    let id = claim.id;
+    service.index.add(claim).unwrap();
+    assert!(service.denial(GUEST, Flag::Build).is_some());
+    assert!(service.occupation(GUEST, id).is_some());
+    service.clock_millis = 999;
+    assert!(service.denial(GUEST, Flag::Build).is_none());
+    service.clock_millis = 1000;
+    assert!(service.denial(GUEST, Flag::Build).is_some());
+    assert!(service.occupation(GUEST, id).is_none());
+    service.clock_millis = 2000;
+    assert!(service.occupation(GUEST, id).is_some());
 }
 
 #[test]

@@ -1,128 +1,135 @@
 #!/usr/bin/env python3
-"""Pack the pinned PurtmarsArea sources with Horizon's native package validator."""
+"""Build and verify the PurtmarsArea server WASM package and its shared standard library."""
 
 import argparse
-from hashlib import sha256
+from hashlib import sha256, sha512
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
 import tomllib
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
-from generate_horizon_defaults import check as check_defaults
+from check_horizon_sdk import PLUGIN, build_env, stage_plugin
 
-PLUGIN = Path(__file__).resolve().parents[1] / "horizon"
 NAME = "purtmarsarea.hmod"
+STD = "horizon-wasm-std.wasm"
+API = Path("../../crates/horizon-mod-api")
+WASM_HEADER = b"\0asm\x01\0\0\0"
 
 
-def pack(checkout: Path, server_sdk: Path | None = None) -> Path:
-    check_defaults()
+def verify(package: Path, checked: dict, manifest: dict, compiler: str) -> None:
+    expected = {
+        "kind": "mod",
+        "api": manifest["api"],
+        "side": "server",
+        "version": manifest["version"],
+        "id": "purtmarsarea",
+        "sha256": sha256(package.read_bytes()).hexdigest(),
+        "wasm": True,
+    }
+    report = checked.get("report", {})
+    if not checked.get("ok") or any(report.get(k) != v for k, v in expected.items()):
+        raise ValueError(f"Unexpected Horizon package report: {checked}")
+    with ZipFile(package) as archive:
+        files = {"Cargo.lock"}
+        for folder in ("src", "data"):
+            files.update(p.relative_to(PLUGIN).as_posix() for p in (PLUGIN / folder).rglob("*")
+                         if p.is_file())
+        entries = files | {"Cargo.toml", "horizon-mod.toml", "mod.wasm"}
+        if sorted(archive.namelist()) != sorted(entries):
+            raise ValueError("Unexpected WASM package entries")
+        cargo = (PLUGIN / "Cargo.toml").read_text().replace(
+            ".horizon/sdk/crates/horizon-mod-api", API.as_posix()
+        )
+        if tomllib.loads(archive.read("Cargo.toml").decode()) != tomllib.loads(cargo):
+            raise ValueError("Packaged Cargo.toml differs from staged source")
+        actual = tomllib.loads(archive.read("horizon-mod.toml").decode())
+        wasm = actual.pop("wasm")
+        if actual != manifest or wasm["toolchain"].split(" ")[0] != compiler:
+            raise ValueError("Unexpected WASM manifest or Rust toolchain")
+        module = archive.read("mod.wasm")
+        if not module.startswith(WASM_HEADER) or sha512(module).hexdigest() != wasm["sha512"]:
+            raise ValueError("WASM module digest mismatch")
+        for name in sorted(files):
+            content = (PLUGIN / name).read_bytes()
+            if archive.read(name) != content:
+                raise ValueError(f"Package differs from plugin source: {name}")
+            if name.startswith("data/") and content not in module:
+                raise ValueError(f"Default resource missing from mod.wasm: {name}")
+    with package.with_name(STD).open("rb") as library:
+        if library.read(len(WASM_HEADER)) != WASM_HEADER or not library.read(1):
+            raise ValueError(f"Invalid {STD}")
+
+
+def publish(product: Path, out: Path) -> Path:
+    """Stage both files on the destination volume before replacing the previous pair."""
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out) as temp:
+        pending = Path(temp)
+        for name in (STD, NAME):
+            shutil.copyfile(product / name, pending / name)
+        previous = pending / "previous.wasm"
+        if (out / STD).exists():
+            shutil.copy2(out / STD, previous)
+        (pending / STD).replace(out / STD)
+        try:
+            (pending / NAME).replace(out / NAME)
+        except OSError:
+            if previous.exists():
+                previous.replace(out / STD)
+            else:
+                (out / STD).unlink()
+            raise
+    return out / NAME
+
+
+def pack(checkout: Path) -> Path:
     manifest = tomllib.loads((PLUGIN / "horizon-mod.toml").read_text())
-    native = manifest["native"]
-    commit = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=checkout, text=True
-    ).strip()
-    if native["horizon"] != commit:
-        raise ValueError(f"Expected Horizon {native['horizon']}, found {commit}")
-    if manifest["side"] != "server" or manifest["id"] != "purtmarsarea":
-        raise ValueError("Expected a server-side PurtmarsArea package")
-    env = os.environ.copy()
-    if server_sdk:
-        if not server_sdk.is_dir():
-            raise ValueError(f"Missing server SDK directory: {server_sdk}")
-        sdk_identity = server_sdk / "horizon-prebuilt.json"
-        identity = json.loads(sdk_identity.read_text())
-        if identity.get("side") != "server" or identity.get("commit") != commit:
-            raise ValueError(f"Expected a dedicated server SDK for {commit}")
-        env["HORIZON_PREBUILT_SDK"] = str(server_sdk.resolve())
-    # Keep the published SDK path intact. The checkout supplies the packaging tool
-    # and the game tree context. A matching server SDK can also link the native code.
-    subprocess.run(["cargo", "build", "--locked", "-p", "cargo-horizon-mod"], cwd=checkout, check=True)
-    target = checkout / os.environ.get("CARGO_TARGET_DIR", "target")
+    cargo = tomllib.loads((PLUGIN / "Cargo.toml").read_text())["package"]
+    if (manifest["side"] != "server" or manifest["id"] != "purtmarsarea"
+            or manifest["version"] != cargo["version"] or "native" in manifest or "wasm" in manifest):
+        raise ValueError("Expected the source manifest of the PurtmarsArea server WASM plugin")
+    pin = cargo["metadata"]["horizon"]["sdk"]
+    if not re.fullmatch("[0-9a-f]{40}", pin) or subprocess.run(
+        ["git", "merge-base", "--is-ancestor", pin, "HEAD"], cwd=checkout
+    ).returncode:
+        raise ValueError(f"The Horizon checkout must contain SDK revision {pin}")
+
+    env = build_env(checkout)
+    target = Path(env.get("CARGO_TARGET_DIR", checkout / "target"))
     tool = target / "debug" / ("cargo-horizon-mod.exe" if os.name == "nt" else "cargo-horizon-mod")
+    # The CLI discovers the local SDK only inside the checkout. It rewrites the
+    # manifest and writes mod.wasm, so never run it in the tracked plugin tree.
     stage = checkout / "target"
     stage.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=stage, prefix="purtmarsarea-") as temp:
         work = Path(temp)
-        for folder in ("src", "data"):
-            shutil.copytree(PLUGIN / folder, work / folder)
-        for name in ("Cargo.toml", "Cargo.lock", "horizon-mod.toml"):
-            shutil.copyfile(PLUGIN / name, work / name)
-        # game_tree() resolves the SDK dependency to the enclosing checkout.
-        # The link is confined to this temporary project and excluded by the packer.
-        sdk = work / ".horizon/sdk/api/crates/horizon-mod-api"
-        sdk.parent.mkdir(parents=True)
-        sdk.symlink_to(checkout / "crates/horizon-mod-api", target_is_directory=True)
-        mode = "--server" if server_sdk else "--package-only"
-        subprocess.run([tool, "build", mode], cwd=work, env=env, check=True)
-        package = work / "target/horizon-mod" / NAME
+        stage_plugin(work, API)
+        product = work / "target/horizon-mod"
+        package = product / NAME
+        subprocess.run(["cargo", "build", "--locked", "-p", "cargo-horizon-mod"],
+                       cwd=checkout, env=env, check=True)
+        subprocess.run([tool, "build", "--wasm"], cwd=work, env=env, check=True)
         checked = json.loads(subprocess.check_output(
-            [tool, "check", package, "--json"], cwd=work, text=True
+            [tool, "check", package, "--json"], cwd=work, env=env, text=True
         ))
-        report = checked["report"]
-        expected = {
-            "kind": "native-mod",
-            "game": native["game"],
-            "api": f"native-1/{commit}/{native['mixins']}",
-            "version": manifest["version"],
-            "id": manifest["id"],
-            "sha256": sha256(package.read_bytes()).hexdigest(),
-            "wasm": False,
-        }
-        if not checked.get("ok") or any(report.get(k) != v for k, v in expected.items()):
-            raise ValueError(f"Unexpected Horizon package report: {checked}")
-        # No missing modules or accidentally bundled local SDK, credentials or build output.
-        with ZipFile(package) as archive:
-            files = {"Cargo.toml", "Cargo.lock", "horizon-mod.toml"}
-            for folder in ("src", "data"):
-                files.update(p.relative_to(PLUGIN).as_posix() for p in (PLUGIN / folder).rglob("*")
-                             if p.is_file())
-            if set(archive.namelist()) != files or len(archive.namelist()) != len(files):
-                raise ValueError("Unexpected native source package entries")
-            for name in files:
-                if archive.read(name) != (PLUGIN / name).read_bytes():
-                    raise ValueError(f"Package differs from plugin source: {name}")
-        out = PLUGIN / "target/horizon-mod"
-        out.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=out) as temp_out:
-            pending = Path(temp_out) / NAME
-            shutil.copyfile(package, pending)
-            if server_sdk:
-                build = package.parent / "native" / commit[:12] / "server"
-                libraries = [p for p in build.iterdir()
-                             if p.is_file() and p.suffix in (".dylib", ".dll", ".so")]
-                if len(libraries) != 1 or not libraries[0].stat().st_size:
-                    raise ValueError("Expected exactly one server library")
-                library = libraries[0]
-                destination = out / "native" / commit[:12] / "server"
-                destination.mkdir(parents=True, exist_ok=True)
-                copy = Path(temp_out) / library.name
-                shutil.copy2(library, copy)
-                proof = {
-                    "horizon": commit, "target": identity["target"], "library": library.name,
-                    "sdk_sha256": sha256(sdk_identity.read_bytes()).hexdigest(),
-                    "package_sha256": expected["sha256"],
-                    "library_sha256": sha256(copy.read_bytes()).hexdigest(),
-                }
-                record = Path(temp_out) / "build.json"
-                record.write_text(json.dumps(proof, indent=2) + "\n")
-                copy.replace(destination / library.name)
-                record.replace(destination / "build.json")
-                print(f"Verified server build: {destination / library.name}")
-            pending.replace(out / NAME)
+        subprocess.run([tool, "wasm-std", product / STD], cwd=work, env=env, check=True)
+        verify(package, checked, manifest, env["RUSTUP_TOOLCHAIN"])
+        result = publish(product, PLUGIN / "target/horizon-mod")
         print(json.dumps(checked, ensure_ascii=False))
-        return out / NAME
+        print(result.with_name(STD))
+        return result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkout", type=Path, help="PigeonMoe Horizon source checkout")
-    parser.add_argument("--server-sdk", type=Path, help="also link against an existing local server SDK")
     args = parser.parse_args()
     try:
-        print(pack(args.checkout.resolve(), args.server_sdk))
-    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        print(pack(args.checkout.resolve()))
+    except (ValueError, KeyError, OSError, BadZipFile, subprocess.CalledProcessError) as error:
         parser.error(str(error))

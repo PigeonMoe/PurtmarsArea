@@ -3,10 +3,8 @@ use crate::model::{Area, AreaIndex, Flag, Member, Point, Rules, Volume, player_n
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
-use tempfile::NamedTempFile;
+mod files;
+pub use files::Store;
 use uuid::Uuid;
 
 pub type KnownPlayers = BTreeMap<String, (Uuid, String)>;
@@ -357,35 +355,18 @@ pub fn parse(contents: &str) -> Result<AreaIndex, String> {
     }
 }
 
-#[derive(Clone)]
-pub struct Store {
-    directory: PathBuf,
-}
-
 impl Store {
-    pub fn new(directory: PathBuf) -> Self {
-        Self { directory }
-    }
-
-    pub fn initialise_config(&self) -> io::Result<()> {
-        let path = self.directory.join("config.yml");
-        if path.try_exists()? {
-            return Ok(());
+    pub fn initialise_config(&self) -> Result<(), String> {
+        if self.read("config.yml")?.is_none() {
+            self.write("config.yml", DEFAULT_CONFIG.as_bytes())?;
         }
-        fs::create_dir_all(&self.directory)?;
-        let mut staged = NamedTempFile::new_in(&self.directory)?;
-        staged.write_all(DEFAULT_CONFIG.as_bytes())?;
-        staged.as_file().sync_all()?;
-        match staged.persist_noclobber(path) {
-            Ok(_) => Ok(()),
-            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(error) => Err(error.error),
-        }
+        Ok(())
     }
 
     pub fn config(&self) -> Result<Config, String> {
-        let path = self.directory.join("config.yml");
-        let contents = read_optional(&path)?.unwrap_or_else(|| DEFAULT_CONFIG.into());
+        let contents = self
+            .read("config.yml")?
+            .unwrap_or_else(|| DEFAULT_CONFIG.into());
         let mut config: Config = decode(&contents)?;
         config.settings.max_radius = config.settings.max_radius.min(128);
         config.settings.max_side_length = config.settings.max_side_length.min(256);
@@ -418,24 +399,37 @@ impl Store {
     }
 
     pub fn load_known(&self) -> Result<KnownPlayers, String> {
-        read_optional(&self.directory.join("known-players.yml"))?
+        self.read("known-players.yml")?
             .map_or_else(|| Ok(KnownPlayers::new()), |content| decode(&content))
     }
 
     pub fn save_known(&self, players: &KnownPlayers) -> Result<(), String> {
         let data = serde_yaml_ng::to_string(players).map_err(|err| err.to_string())?;
-        fs::create_dir_all(&self.directory).map_err(|err| err.to_string())?;
-        persist(
-            &self.directory,
-            &self.directory.join("known-players.yml"),
-            data.as_bytes(),
-        )
-        .map_err(|err| err.to_string())
+        self.write("known-players.yml", data.as_bytes())
+    }
+
+    pub fn migrated_players(&self) -> Result<KnownPlayers, String> {
+        let Some(json) = self.read("verified-players.json")? else {
+            return Ok(KnownPlayers::new());
+        };
+        let players: KnownPlayers = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        if players
+            .iter()
+            .any(|(key, (_, name))| !player_name(name) || key != &name.to_ascii_lowercase())
+        {
+            return Err("迁移玩家记录无效".into());
+        }
+        Ok(players)
     }
 
     pub fn load(&self) -> Result<AreaIndex, String> {
-        let path = self.directory.join("areas.yml");
-        read_optional(&path)?.map_or_else(|| Ok(AreaIndex::default()), |contents| parse(&contents))
+        match self.read("areas.yml")? {
+            Some(contents) => parse(&contents),
+            None if self.read("areas.yml.bak")?.is_some() => {
+                Err("仅找到 areas.yml.bak，请先核实并恢复 areas.yml".into())
+            }
+            None => Ok(AreaIndex::default()),
+        }
     }
 
     pub fn save(&self, index: &AreaIndex) -> Result<(), String> {
@@ -477,26 +471,10 @@ impl Store {
             .collect();
         let yaml =
             serde_yaml_ng::to_string(&Snapshot { schema: 3, areas }).map_err(|e| e.to_string())?;
-        self.commit(yaml.as_bytes()).map_err(|e| e.to_string())
-    }
-
-    fn commit(&self, yaml: &[u8]) -> io::Result<()> {
-        fs::create_dir_all(&self.directory)?;
-        let path = self.directory.join("areas.yml");
-        match fs::read(&path) {
-            Ok(original) => persist(
-                &self.directory,
-                &self.directory.join("areas.yml.bak"),
-                &original,
-            )?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+        if let Some(original) = self.read("areas.yml")? {
+            self.write("areas.yml.bak", original.as_bytes())?;
         }
-        persist(&self.directory, &path, yaml)?;
-        // The replacement is already committed. Directory syncing is best effort here.
-        #[cfg(unix)]
-        let _ = File::open(&self.directory).and_then(|file| file.sync_all());
-        Ok(())
+        self.write("areas.yml", yaml.as_bytes())
     }
 
     pub fn import_legacy(
@@ -504,24 +482,18 @@ impl Store {
         index: &mut AreaIndex,
         settings: &Settings,
     ) -> Result<usize, String> {
-        let folder = self.directory.join("legacy-save");
-        let mut paths = fs::read_dir(&folder)
-            .map_err(|e| format!("{}：{e}", folder.display()))?
-            .map(|entry| entry.map(|entry| entry.path()))
-            .collect::<io::Result<Vec<_>>>()
-            .map_err(|e| e.to_string())?;
-        paths.sort();
         let mut legacy = Vec::new();
-        for path in paths
-            .iter()
-            .filter(|p| p.extension().is_some_and(|ext| ext == "yml"))
-        {
-            let world = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .ok_or("无效旧世界名称")?;
-            let records: IndexMap<String, LegacyArea> =
-                decode(&fs::read_to_string(path).map_err(|e| e.to_string())?)?;
+        for name in self.legacy_names()? {
+            let Some(world) = name.strip_suffix(".yml") else {
+                continue;
+            };
+            if world.is_empty() {
+                return Err("无效旧世界名称".into());
+            }
+            let yaml = self
+                .read(&format!("legacy-save/{name}"))?
+                .ok_or("旧世界文件已移除")?;
+            let records: IndexMap<String, LegacyArea> = decode(&yaml)?;
             for (location, record) in records {
                 let id = legacy_id(world, &location);
                 let pos = location
@@ -567,46 +539,4 @@ fn legacy_id(world: &str, pos: &str) -> Uuid {
     digest[6] = digest[6] & 0x0f | 0x30;
     digest[8] = digest[8] & 0x3f | 0x80;
     Uuid::from_bytes(digest)
-}
-
-fn read_optional(path: &Path) -> Result<Option<String>, String> {
-    match fs::read_to_string(path) {
-        Ok(content) => Ok(Some(content)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}：{e}", path.display())),
-    }
-}
-
-fn persist(directory: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut staging = NamedTempFile::new_in(directory)?;
-    staging.write_all(bytes)?;
-    staging.as_file().sync_all()?;
-    staging.persist(path).map_err(|e| e.error)?;
-    Ok(())
-}
-
-pub fn known_from_world_cache(instance: &Path, world: &Path) -> Result<KnownPlayers, String> {
-    #[derive(Deserialize)]
-    struct Profile {
-        name: String,
-        uuid: Uuid,
-    }
-    let Some(cache) = read_optional(&instance.join("usercache.json"))? else {
-        return Ok(KnownPlayers::new());
-    };
-    let mut known = KnownPlayers::new();
-    for Profile { name, uuid } in decode::<Vec<Profile>>(&cache)? {
-        if !player_name(&name) {
-            continue;
-        }
-        let file = format!("{uuid}.dat");
-        if world.join("players/data").join(&file).is_file()
-            || world.join("playerdata").join(&file).is_file()
-        {
-            known
-                .entry(name.to_ascii_lowercase())
-                .or_insert((uuid, name));
-        }
-    }
-    Ok(known)
 }

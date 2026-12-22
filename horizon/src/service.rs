@@ -5,8 +5,7 @@ use crate::{
 use mod_api::{Hand, ItemStack};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
-    path::PathBuf,
-    time::{Duration, Instant},
+    sync::atomic::{AtomicU32, Ordering},
 };
 use uuid::Uuid;
 
@@ -70,28 +69,38 @@ pub struct Service {
     pub transit_entities: HashMap<u128, u64>,
     pub pending_notices: Vec<(Uuid, String)>,
     pub denied_shots: HashMap<crate::combat::Shot, Option<(Uuid, Flag)>>,
-    notices: HashMap<Uuid, Instant>,
-    occupations: HashMap<Uuid, (Uuid, Instant)>,
+    pub clock_millis: u64,
+    notices: HashMap<Uuid, u64>,
+    occupations: HashMap<Uuid, (Uuid, u64)>,
 }
 
 impl Service {
     #[cfg(test)]
-    pub fn start(&mut self, path: PathBuf) {
+    pub fn start(&mut self, path: std::path::PathBuf) {
         self.start_validated(path, |_| Ok(()));
     }
 
+    #[cfg(test)]
     pub fn start_validated(
         &mut self,
-        path: PathBuf,
+        path: std::path::PathBuf,
+        validate: impl FnOnce(&Config) -> Result<(), String>,
+    ) {
+        self.start_store(Store::new(path), validate);
+    }
+
+    pub fn start_store(
+        &mut self,
+        store: Store,
         validate: impl FnOnce(&Config) -> Result<(), String>,
     ) {
         *self = Self {
-            store: Some(Store::new(path)),
+            store: Some(store),
             ..Self::default()
         };
         if let Some(store) = &self.store {
             if let Err(error) = store.initialise_config() {
-                self.error = Some(error.to_string());
+                self.error = Some(error);
                 return;
             }
             match store.load_known() {
@@ -99,31 +108,53 @@ impl Service {
                     self.known_players = players;
                     self.known_player_storage_ok = true;
                 }
-                Err(error) => eprintln!("[PurtmarsArea] 无法载入玩家记录：{error}"),
+                Err(error) => mod_api::log_info(&format!("[PurtmarsArea] 无法载入玩家记录：{error}")),
             }
         }
-        let _ = self.reload(validate);
+        if let Err(error) = self.seed_known() {
+            mod_api::log_info(&format!("[PurtmarsArea] 无法导入已验证的玩家记录：{error}"));
+        }
+        if let Err(error) = self.reload(validate) {
+            mod_api::log_info(&format!("[PurtmarsArea] 启动时进入保护锁定模式：{error}"));
+        }
     }
 
-    pub fn seed_known(
-        &mut self,
-        instance: &std::path::Path,
-        world: &std::path::Path,
-    ) -> Result<(), String> {
-        let known = crate::store::known_from_world_cache(instance, world)?;
+    fn seed_known(&mut self) -> Result<(), String> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let known = store.migrated_players()?;
+        let mut seen: std::collections::HashSet<_> =
+            self.known_players.values().map(|(id, _)| *id).collect();
         let mut added = false;
         for (key, identity) in known {
             if let std::collections::btree_map::Entry::Vacant(entry) = self.known_players.entry(key)
+                && seen.insert(identity.0)
             {
                 entry.insert(identity);
                 added = true;
             }
         }
-        if added
-            && self.known_player_storage_ok
-            && let Some(store) = &self.store
-        {
+        if added && self.known_player_storage_ok {
             store.save_known(&self.known_players)?;
+        }
+        Ok(())
+    }
+
+    // WASM cannot walk server paths. Resolve names missing from our cache on demand,
+    // requiring evidence of a prior join before a cached profile can become a member.
+    pub fn resolve_member(
+        &mut self,
+        host: &dyn mod_api::ServerHost,
+        name: &str,
+    ) -> Result<(), String> {
+        if player_name(name)
+            && !self.known_players.contains_key(&name.to_ascii_lowercase())
+            && let Some(profile) = host.profile_by_name(name)
+            && profile.name.eq_ignore_ascii_case(name)
+            && host.player_last_played(profile.uuid).is_some()
+        {
+            self.remember(Uuid::from_u128(profile.uuid), &profile.name)?;
         }
         Ok(())
     }
@@ -435,11 +466,11 @@ impl Service {
     pub fn denial(&mut self, actor: Uuid, flag: Flag) -> Option<String> {
         let count = self.denials.entry(flag).or_default();
         *count = count.saturating_add(1);
-        let now = Instant::now();
+        let now = self.clock_millis;
         if self
             .notices
             .get(&actor)
-            .is_some_and(|last| now.duration_since(*last) < Duration::from_secs(1))
+            .is_some_and(|last| now.saturating_sub(*last) < 1000)
         {
             return None;
         }
@@ -458,10 +489,12 @@ impl Service {
     }
 
     pub fn occupation(&mut self, player: Uuid, area: Uuid) -> Option<String> {
-        let now = Instant::now();
-        if self.occupations.get(&player).is_some_and(|(id, last)| {
-            *id == area && now.duration_since(*last) < Duration::from_secs(2)
-        }) {
+        let now = self.clock_millis;
+        if self
+            .occupations
+            .get(&player)
+            .is_some_and(|(id, last)| *id == area && now.saturating_sub(*last) < 2000)
+        {
             return None;
         }
         let owner = self.index.areas.get(&area)?.owner_name.clone();
@@ -519,11 +552,11 @@ impl Service {
         match store.load() {
             Ok(restored) => self.index = restored,
             Err(restore) => {
-                eprintln!("[PurtmarsArea] 领地回读失败，进入保护锁定模式：{restore}");
+                mod_api::log_info(&format!("[PurtmarsArea] 领地回读失败，进入保护锁定模式：{restore}"));
                 self.error = Some(restore);
             }
         }
-        eprintln!("[PurtmarsArea] 领地保存失败：{error}");
+        mod_api::log_info(&format!("[PurtmarsArea] 领地保存失败：{error}"));
     }
 
     pub fn change<T>(
@@ -593,8 +626,21 @@ impl Service {
         if !actor.admin(&config.settings) && owned >= config.settings.area_limit.max(0) as usize {
             return Err("领地数量达到上限".into());
         }
+        // A name-based record ID avoids OS entropy and leaves the level RNG untouched.
+        static SEQUENCE: AtomicU32 = AtomicU32::new(0);
+        let area_id = loop {
+            let serial = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let key = format!(
+                "purtmarsarea:{}:{world}:{pos:?}:{}:{serial}",
+                actor.uuid, self.clock_millis
+            );
+            let candidate = uuid::Builder::from_md5_bytes(md5::compute(key).0).into_uuid();
+            if !self.index.areas.contains_key(&candidate) {
+                break candidate;
+            }
+        };
         let mut area = Area::new(
-            Uuid::new_v4(),
+            area_id,
             world.into(),
             Some(actor.uuid),
             actor.name.clone(),
@@ -710,7 +756,7 @@ impl Service {
                 && let Some(store) = &self.store
                 && let Err(error) = store.save_known(&self.known_players)
             {
-                eprintln!("[PurtmarsArea] 无法保存玩家记录：{error}");
+                mod_api::log_info(&format!("[PurtmarsArea] 无法保存玩家记录：{error}"));
             }
         }
         if self.error.is_none()

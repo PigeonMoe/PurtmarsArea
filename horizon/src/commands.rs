@@ -266,7 +266,7 @@ pub fn run(
                     "配置与领地数据已载入".into()
                 }
                 Err(error) => {
-                    eprintln!("[PurtmarsArea] 领地加载失败，进入保护锁定模式：{error}");
+                    mod_api::log_info(&format!("[PurtmarsArea] 领地加载失败，进入保护锁定模式：{error}"));
                     "载入失败，系统已保护锁定，请查看日志".into()
                 }
             }
@@ -391,6 +391,7 @@ pub fn run(
                     {
                         service.remember(uuid::Uuid::from_u128(member.uuid()), &member_name)?;
                     }
+                    service.resolve_member(host, name)?;
                     service.add_member(area_id, actor, name)?;
                     "成员已更新".into()
                 }

@@ -1,91 +1,49 @@
-# PurtmarsArea for Horizon
+# PurtmarsArea for Horizon 26.4.1
 
-本目录是 PigeonMoe Horizon 26.4.1 的服务端原生插件候选版 `2.1.1-horizon.31`。当前仅做后台构建和测试。保留原有 Paper 26.2 的 `PurtmarsArea.jar` 发行文件，版本为 `2.1.1+26.2`。
+`2.1.1-horizon.32` 是服务端 WASM 插件。可单独使用，也可和 Slimefun 共用一份标准库。客户端无需安装。Paper 26.2 的 JAR 仅供原平台使用。
 
-## 后台构建与检查
+## 安装与升级
 
-从插件仓库根目录操作。使用 `horizon/horizon-mod.toml` 中 `[native].horizon` 指定的引擎提交，将 `HORIZON` 设置为引擎源码绝对路径。Rust 版本见引擎的 `tools/ci/rust-version`。需要 Python 3.11 或更新版本。
+1. 停服并备份原实例、插件、配置和世界。核对发布附件的 `SHA256SUMS`。旧原生版需从服务端加载清单和启用目录移除，保留其他原生插件的条目。不要同时加载两个同 ID 实现。
+2. 旧服在首次启用 WASM 前，按照下节复制数据。全新实例可跳过这一步。
+3. 将 `purtmarsarea.hmod` 原样放进实例的 `horizon-mods/`，在实例的 `horizon-mods.txt` 中添加或更新 `mod.purtmarsarea:true`，保留其他插件开关。将 `horizon-wasm-std.wasm` 放在 `horizon-engine` 旁边。若已有标准库，先比对校验和，不一致时使用同一工具链重新构建配套插件和标准库。
+4. 按需将 `purtmarsarea.toml` 放入实例的 `panel-plugins/`。使用配套打包工具时执行 `./run-service.sh preflight`。独立安装可运行 `python3 preflight_area.py /绝对路径/实例`。脚本读取 `server.toml` 的 `engine.path`，未配置时使用配套目录布局。确认开关已启用，预检仅检查启用的插件。
+5. 启动后在开放玩家进入前，确认加载清单中有 `purtmarsarea`，运行 `/pa status` 核对正常状态和实际领地数量，用无绕过权限的账号复核旧边界。插件未加载、报告锁定或数量不符时先暂停开放。回退前停服，使用备份的引擎、插件和对应世界，保留新版数据供核对。
 
-```sh
-python3 scripts/check_horizon_sdk.py "$HORIZON" --test --locked
-python3 scripts/package_horizon.py "$HORIZON"
-```
+## 迁移旧数据
 
-第二条命令使用 `cargo-horizon-mod build --package-only` 打出 `horizon/target/horizon-mod/purtmarsarea.hmod`，校验清单、文件列表、源码内容和 SHA-256。这个包包含原生插件源码。部署时由匹配引擎的构建工具为目标系统和 CPU 架构编译原生库。无需给玩家分发插件。
-
-原生编译阶段只提供源码。默认配置和领地核心配方保存在 `horizon/data/purtmarsarea/`，修改后从仓库根目录执行 `python3 scripts/generate_horizon_defaults.py` 同步到 `horizon/src/defaults.rs`。打包前会核对两份内容，现有服务器的 `plugins/PurtmarsArea/config.yml` 保持不变。
-
-如需在本机检查原生编译，指定一个新的 SDK 输出目录。已有同提交、同平台的专用服务端 SDK 时可直接执行第二条命令。
+使用 Python 3.11 或以上版本。将 `INSTANCE` 设为实例目录，`world` 换成实际的存档目录。发布包内的脚本可直接执行，以下命令从插件仓库根目录运行。
 
 ```sh
-(cd "$HORIZON" && python3 tools/prebuilt_game.py build "$SDK_DIR" --server)
-python3 scripts/package_horizon.py "$HORIZON" --server-sdk "$SDK_DIR"
+python3 scripts/migrate_wasm_data.py "$INSTANCE" --world world
 ```
 
-`--server-sdk` 同时生成 `horizon/target/horizon-mod/native/<引擎提交前12位>/server/` 下的本机动态库。正式导出还需要同版本的引擎运行库、原生插件清单和合法取得的游戏资源。更换引擎提交要同步更新插件锁定值并重新编译。
+工具默认从实例中的 `plugins/PurtmarsArea` 读取数据，支持 `--source` 或旧环境变量 `PURTMARSAREA_DATA_DIR`。相对路径以实例目录为基准。脚本将 `config.yml`、`areas.yml`、`areas.yml.bak`、`known-players.yml` 和 `legacy-save/*.yml` 复制到 `horizon-mod-data/purtmarsarea/`，保留原件。目标已存在时拒绝覆盖，即使目录为空也要先核对。只有备份而缺少主存档时，先确认有效快照再恢复 `areas.yml`。
 
-## 单独导出服务端
+传入 `--world` 时，工具将 `usercache.json` 中有匹配玩家文件的记录导出为 `verified-players.json`，同时识别 `players/data/` 和 `playerdata/`。不传时仅复制插件存档。已保存的名称和 UUID 优先。新玩家通过登录记录，添加离线成员时也可从宿主查询已有游玩记录的缓存身份。
 
-先准备可运行的 `horizon-launcher`、Rustup、Python 3.11 或更新版本、JDK 25、兼容的 Minecraft Java Edition 26.4.1 客户端安装和对应的 26.4.1 服务端 JAR。使用绝对路径设置 `MINECRAFT_DIR` 及 `SERVER_JAR`。
+## 构建与检查
+
+在插件仓库根目录使用 `codex/horizon-26.4.1` 分支。将 `HORIZON` 设为 `PigeonMoe/horizon` 的 `Horizon` 分支检出路径。引擎须包含 `horizon/Cargo.toml` 的 `package.metadata.horizon.sdk` 提交。使用 `tools/ci/rust-version` 指定的 Rust，安装 `rust-src` 和 `wasm32-unknown-unknown`。默认配置和配方在 `horizon/data/purtmarsarea/`，修改后运行 `python3 scripts/generate_horizon_defaults.py`。
 
 ```sh
-cd "$HORIZON"
-export RUSTUP_TOOLCHAIN="$(cat tools/ci/rust-version)"  # 1.99.1
-rustup toolchain install "$RUSTUP_TOOLCHAIN"
-rustup component add rust-src --toolchain "$RUSTUP_TOOLCHAIN"
-rustup target add wasm32-unknown-unknown --toolchain "$RUSTUP_TOOLCHAIN"
-
-cargo build --release --locked -p horizon-game --bin horizon-client --no-default-features
-cargo build --release --locked -p horizon-ctl --bin horizon-ctl
-cargo build --release --locked -p horizon-prepare -p horizon-server
-cargo run --release --locked -p cargo-horizon-mod -- wasm-std "$PWD/target/release/horizon-wasm-std.wasm"
+python3 -B -m unittest discover -s scripts
+python3 -B scripts/check_horizon_sdk.py "$HORIZON" --test --locked
+python3 -B scripts/check_horizon_sdk.py "$HORIZON" --wasm --locked
+python3 -B scripts/package_horizon.py "$HORIZON"
+export HORIZON_PURTMARSAREA_HMOD="$PWD/horizon/target/horizon-mod/purtmarsarea.hmod"
+export HORIZON_WASM_STD="$PWD/horizon/target/horizon-mod/horizon-wasm-std.wasm"
+export RUSTUP_TOOLCHAIN="$(cat "$HORIZON/tools/ci/rust-version")"
+(cd "$HORIZON" && cargo test --locked -p horizon-mod-wasm --features runtime-fixture --test pigeon_slimefun)
 ```
 
-从已拥有的游戏安装导入资源。编译导出器后，将命令输出目录中的 `server/`、`client/` 和 `manifest.json` 复制到当前源码根目录的 `exporters/`。
-
-```sh
-target/release/horizon-prepare --prepare --root "$PWD" --minecraft-dir "$MINECRAFT_DIR" --server-jar "$SERVER_JAR"
-target/release/horizon-prepare compile-exporters --root "$PWD"
-```
-
-安装开发版并把命令返回的完整 `developer-…` 标识赋给 `DEVELOPER_TAG`。将 SDK 输出路径设为新的绝对目录。
-
-```sh
-horizon-launcher developer-install "$PWD" --program "$PWD/target/release/horizon-client" --trust-unsigned
-horizon-launcher prepare --version "$DEVELOPER_TAG" --minecraft "$MINECRAFT_DIR"
-python3 tools/prebuilt_game.py build "$SDK_DIR" --server
-```
-
-将 `purtmarsarea.hmod` 解包到新的目录 `MOD_DIR`，确保该目录直接包含 `horizon-mod.toml` 和 `Cargo.toml`。选择尚不存在的绝对路径 `EXPORT_DIR`。启动器使用与开发版相同的提交、主机架构和 Rust 版本校验本地 SDK，然后导出已链接原生插件的专用引擎。
-
-```sh
-mkdir "$MOD_DIR"
-unzip /path/to/purtmarsarea.hmod -d "$MOD_DIR"
-HORIZON_LAUNCHER_DEVELOPER_SDK="$SDK_DIR" horizon-launcher native-build "$MOD_DIR" \
-  --version "$DEVELOPER_TAG" --server-output "$EXPORT_DIR" --trust-native-code
-target/release/horizon-server --dir "$SERVER_DIR" config set "engine.path=$EXPORT_DIR/horizon-engine"
-```
-
-如果服务目录已经显式设置 `engine.resources`，请确认它仍指向兼容的 26.4.1 资源。新导出目录的资源位于 `$EXPORT_DIR/.local/horizon-client/26.4.1`。
-
-随后按服务端维护流程重启进程。通过受访问密钥保护的 `GET /api/v1/mods` 核对加载的 `purtmarsarea` ID。开发版的提交要求严格匹配。
-
-构建流程见匹配引擎仓库中的 `docs/modding/src/how-to/native-mods/07-local-developer-builds.md` 和 `docs/modding/src/how-to/native-mods/12-standalone-server-export.md`。
-
-### 预检候选 Horizon 版本
-
-在插件仓库根目录执行以下命令。第一条用候选引擎源码执行 `cargo check --tests`，第二条用当前锁定版本的引擎源码执行单元测试。
-
-```sh
-python3 scripts/check_horizon_sdk.py /absolute/path/to/candidate-horizon
-python3 scripts/check_horizon_sdk.py /absolute/path/to/pinned-horizon --test --locked
-```
-
-预检仅在临时副本里切换 API 路径，允许 Cargo 更新副本中的依赖锁。传入 `--locked` 可禁止变更依赖。脚本保留 Cargo 的退出码，汇总编译器报告的缺失事件，且不会启动游戏或替换发布包。编译通过后，仍需核对服务端的事件派发和领地保护行为，再更新正式版本锁定值。
+打包会校验 `mod.wasm`、清单、源码、锁文件和嵌入资源，输出在 `horizon/target/horizon-mod/`。测试需要带有新版领地探针的引擎工作树。单独测试领地时取消设置 `HORIZON_SLIMEFUN_HMOD`。双插件测试将该变量设为匹配的 `slimefun.hmod` 绝对路径再运行最后一条命令。测试加载真实 WASM 包，采用模拟玩家和内存文件服务，不启动游戏。
 
 ## 配置与存档
 
-启动时从服务目录的 `plugins/PurtmarsArea` 读取 `config.yml` 和 `areas.yml`，也可以用环境变量 `PURTMARSAREA_DATA_DIR` 指定目录。缺少 `config.yml` 时从包内的默认配置生成文件。完整核心的材质必须是固体且不受重力影响的方块，破碎掉落物可以使用任何非空气物品。修改材质后可用 `/pa reload` 热加载，同编号的旧版核心仍可放置。默认维度映射为 `world`、`world_nether`、`world_the_end`。如原存档的世界名称不同，请配置 `Settings.WorldAliases`，每项使用 Horizon 维度 ID 为键、既有存档的世界名称为值。
+插件使用 Horizon 的 `Host::data_files()` 在 `horizon-mod-data/purtmarsarea/` 中读写，单文件上限 64 MiB，另受实例配额限制。首次运行会生成缺少的 `config.yml`。运行期的数据目录由宿主管理，旧环境变量仅供迁移和预检使用。
+
+完整核心的材质必须是固体且不受重力影响的方块，破碎掉落物可以使用任何非空气物品。修改材质后可用 `/pa reload` 热加载，同编号的旧版核心仍可放置。默认维度映射为 `world`、`world_nether`、`world_the_end`。如原存档的世界名称不同，请配置 `Settings.WorldAliases`，每项使用 Horizon 维度 ID 为键、既有存档的世界名称为值。
 
 旧 Paper `areas.yml` 支持 schema 2/3。原始 `save/<世界名>.yml` 可放在 `legacy-save` 并执行 `/pa import`。同一存档避免两个引擎同时写入。旧玩家缓存中的名称只有同时存在相应 UUID 的玩家存档时才用于导入；其余仅含名称的记录在玩家以匹配名称进入时绑定 UUID。此后改名仍按 UUID 匹配，已知名称与 UUID 保存在 `known-players.yml`。读取失败会锁定插件已接管的保护路径，保留源文件。领地写入使用同目录原子替换，并留一份上一快照。
 
@@ -123,7 +81,7 @@ Settings:
 
 引擎通过 `player_position_committed` 确认玩家移动或传送成功后，插件使用 `notify_mod_events` 向订阅 `mod_event` 的服务端插件同步投递领地事件。从一块领地直接进入另一块时，同一批次先发送 `purtmarsarea:area_leave`，再发送 `purtmarsarea:area_enter`。延迟通知队列已满时，这两个事件仍会同步送达。同一领地内移动、两端均在荒地和被拒绝的移动或传送均无事件。
 
-SDK 和引擎均须使用清单 `[native]` 中锁定的 Horizon 提交。每条事件的 JSON 上限为 64 KiB。若任一领地快照序列化失败、超限或未通过宿主校验，整批事件均不发送，服务端日志会报告原因。已完成的移动或传送不受影响。
+每条事件的 JSON 上限为 64 KiB。若任一领地快照序列化失败、超限或未通过宿主校验，整批事件均不发送，服务端日志会报告原因。已完成的移动或传送不受影响。
 
 事件负载是 UTF-8 JSON。顶层 `schema` 当前为 `1`，`player` 包含 UUID 字符串 `uuid` 和账号名 `name`。`area` 包含领地 UUID `id`、存档世界名 `world`、主人 UUID `owner_uuid`（旧存档尚未绑定时为 `null`）、`owner_name`、`name`、`welcome`、`farewell`、权限 `flags`、成员 `members` 和保护区块列表 `volumes`。每个保护区块按 XYZ 顺序使用 `core_pos`、`min`、`max`，边界含端点，`core` 是配置中的核心类型。
 

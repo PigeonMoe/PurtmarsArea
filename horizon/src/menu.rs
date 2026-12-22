@@ -809,6 +809,7 @@ fn accept_member_input(
     {
         return Err("位置或领地已发生变化，请重新打开菜单".into());
     }
+    service.resolve_member(host, input)?;
     service.add_member(session.area, &actor, input)
 }
 

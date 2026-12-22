@@ -1,8 +1,8 @@
 # PurtmarsArea
 
-默认发布分支为 `Horizon`。当前工作树是面向 Horizon 26.4.1 的 `2.1.1-horizon.31` 候选版，使用 `purtmarsarea.hmod`。安装、原生库编译和验证见 [Horizon 说明](horizon/README.md)。已发布的 26.3 版使用自己的引擎提交和 SDK。
+Horizon 26.4.1 的开发和发布分支为 `codex/horizon-26.4.1`。从 `2.1.1-horizon.32` 起，领地插件使用服务端 WASM 包 `purtmarsarea.hmod`。**旧服首次启用前须停服迁移领地数据，并停用原生版。** 详见 [安装、迁移和验证](horizon/README.md)。
 
-最新版同时提供一份 Paper 26.2 的 `PurtmarsArea.jar`（2.1.1+26.2）。可用同页的 `SHA256SUMS` 校验下载，用 `verification.json` 查看两个版本各自的验证范围。[下载最新版](https://github.com/PigeonMoe/PurtmarsArea/releases/latest)
+Paper 26.2 沿用原版 `PurtmarsArea.jar`（2.1.1+26.2）。[下载发布附件](https://github.com/PigeonMoe/PurtmarsArea/releases/latest) 后核对 `SHA256SUMS`，各版本的验证范围见 `verification.json`。
 
 ## Paper 26.2 使用说明
 

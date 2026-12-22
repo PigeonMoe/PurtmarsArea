@@ -1,4 +1,4 @@
-use crate::{Mod, actor, data_path, service::Actor, store::Store};
+use crate::{Mod, actor, service::Actor, store::Store};
 use mod_api::{
     NodeDefault, PermissionContext, PermissionDeclaration as PermissionNodeRegistration,
     PermissionLevel, PermissionRead, PermissionValue, PermissionValueType,
@@ -30,7 +30,7 @@ pub fn register(
     host: &dyn ServerHost,
     nodes: &mut Vec<PermissionNodeRegistration>,
 ) {
-    let settings = Store::new(data_path())
+    let settings = Store::server(host)
         .config()
         .map(|config| config.settings)
         .unwrap_or_default();
