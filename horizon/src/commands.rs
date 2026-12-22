@@ -386,13 +386,7 @@ pub fn run(
                 }
                 "add" => {
                     let name = string(command, "member").ok_or("缺少玩家名称")?;
-                    if let Some(member) = host.players().player_by_name(name)
-                        && let Some(member_name) = member.name(host)
-                    {
-                        service.remember(uuid::Uuid::from_u128(member.uuid()), &member_name)?;
-                    }
-                    service.resolve_member(host, name)?;
-                    service.add_member(area_id, actor, name)?;
+                    service.add_member(host, area_id, actor, name)?;
                     "成员已更新".into()
                 }
                 "remove" => {

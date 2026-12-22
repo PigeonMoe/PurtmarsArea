@@ -141,41 +141,59 @@ impl Service {
         Ok(())
     }
 
-    // WASM cannot walk server paths. Resolve names missing from our cache on demand,
-    // requiring evidence of a prior join before a cached profile can become a member.
+    // A name lookup is not a login. Never re-key legacy claims or update the
+    // player's saved name while resolving a menu icon or an /area add request.
     pub fn resolve_member(
-        &mut self,
+        &self,
         host: &dyn mod_api::ServerHost,
         name: &str,
-    ) -> Result<(), String> {
-        if player_name(name)
-            && !self.known_players.contains_key(&name.to_ascii_lowercase())
-            && let Some(profile) = host.profile_by_name(name)
-            && profile.name.eq_ignore_ascii_case(name)
-            && host.player_last_played(profile.uuid).is_some()
-        {
-            self.remember(Uuid::from_u128(profile.uuid), &profile.name)?;
+    ) -> Option<(Uuid, String)> {
+        if !player_name(name) {
+            return None;
         }
-        Ok(())
+        if let Some(player) = host.players().player_by_name(name) {
+            let current = player.name(host)?;
+            return current
+                .eq_ignore_ascii_case(name)
+                .then(|| (Uuid::from_u128(player.uuid()), current));
+        }
+        if let Some((uuid, known)) = self.known_players.get(&name.to_ascii_lowercase()) {
+            return (known.eq_ignore_ascii_case(name) && host.player(uuid.as_u128()).is_none())
+                .then(|| (*uuid, known.clone()));
+        }
+        let profile = host.profile_by_name(name)?;
+        let uuid = Uuid::from_u128(profile.uuid);
+        // The host cache can outlive a rename. Don't resurrect a former
+        // name for a UUID already known by another name.
+        if !profile.name.eq_ignore_ascii_case(name)
+            || host.player(profile.uuid).is_some()
+            || self.known_players.values().any(|(known, _)| *known == uuid)
+            || host.player_last_played(profile.uuid).is_none()
+        {
+            return None;
+        }
+        Some((uuid, profile.name))
+    }
+
+    fn invalidate_editors(&mut self) {
+        self.member_inputs.clear();
+        self.menus.clear();
+        self.menu_clicks.clear();
     }
 
     pub fn reload(
         &mut self,
         validate: impl FnOnce(&Config) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.member_inputs.clear();
+        self.invalidate_editors();
         self.locked_block_clicks.clear();
         self.occupations.clear();
-        self.menus.clear();
-        self.menu_clicks.clear();
         let store = self.store.as_ref().ok_or("领地插件尚未加载")?;
-        match store
-            .config()
-            .and_then(|config| {
-                validate(&config)?;
-                store.load().map(|index| (config, index))
-            })
-        {
+        match store.config().and_then(|mut config| {
+            validate(&config)?;
+            let index = store.load_worlds(&mut config.settings)?;
+            Ok((config, index))
+        }) {
             Ok((config, index)) => {
                 self.index = index;
                 self.config = Some(config);
@@ -548,8 +566,13 @@ impl Service {
     }
 
     fn recover_failed_save(&mut self, error: &str) {
-        let Some(store) = &self.store else { return };
-        match store.load() {
+        // Paper discards the old Area objects on recovery. A surviving UUID
+        // alone cannot authorize actions queued against the previous data.
+        self.invalidate_editors();
+        let (Some(store), Some(config)) = (&self.store, &mut self.config) else {
+            return;
+        };
+        match store.load_worlds(&mut config.settings) {
             Ok(restored) => self.index = restored,
             Err(restore) => {
                 mod_api::log_info(&format!("[PurtmarsArea] 领地回读失败，进入保护锁定模式：{restore}"));
@@ -792,14 +815,27 @@ impl Service {
             .ok_or_else(|| "该玩家不是领地成员".into())
     }
 
-    pub fn add_member(&mut self, area_id: Uuid, actor: &Actor, name: &str) -> Result<(), String> {
+    pub fn add_member(
+        &mut self,
+        host: &dyn mod_api::ServerHost,
+        area_id: Uuid,
+        actor: &Actor,
+        name: &str,
+    ) -> Result<(), String> {
+        let config = self.ready()?;
+        let area = self
+            .index
+            .areas
+            .get(&area_id)
+            .ok_or("领地已发生变化，请重新打开菜单")?;
+        if !actor.manages(&config.settings, area) {
+            return Err("只有领地主人或管理员可以管理".into());
+        }
         if !player_name(name) {
             return Err("请输入有效的玩家名称".into());
         }
         let (uuid, name) = self
-            .known_players
-            .get(&name.to_ascii_lowercase())
-            .cloned()
+            .resolve_member(host, name)
             .ok_or("玩家必须曾经加入此服务器")?;
         self.change(|index, config| {
             let area = manager_area(index, area_id, actor, &config.settings)?;

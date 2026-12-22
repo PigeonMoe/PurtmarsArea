@@ -1,5 +1,7 @@
 use crate::defaults::DEFAULT_CONFIG;
-use crate::model::{Area, AreaIndex, Flag, Member, Point, Rules, Volume, player_name};
+use crate::model::{
+    Area, AreaIndex, Flag, Member, Point, Rules, Volume, player_name, stored_rules,
+};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,6 +12,11 @@ use uuid::Uuid;
 pub type KnownPlayers = BTreeMap<String, (Uuid, String)>;
 
 pub const STARTER_CORE: &str = "starter";
+const PAPER_WORLDS: [(&str, &str); 3] = [
+    ("minecraft:overworld", "world"),
+    ("minecraft:the_nether", "world_nether"),
+    ("minecraft:the_end", "world_the_end"),
+];
 
 #[derive(Deserialize)]
 pub struct Config {
@@ -40,6 +47,8 @@ pub struct Settings {
     pub ignore_flags: BTreeSet<Flag>,
     pub flags: Rules,
     pub world_aliases: BTreeMap<String, String>,
+    #[serde(skip)]
+    paper_worlds: BTreeMap<&'static str, &'static str>,
 }
 
 impl Default for Settings {
@@ -57,11 +66,8 @@ impl Default for Settings {
             claim_world: BTreeMap::new(),
             ignore_flags: BTreeSet::from([Flag::Teleport]),
             flags: Rules::new(),
-            world_aliases: BTreeMap::from([
-                ("minecraft:overworld".into(), "world".into()),
-                ("minecraft:the_nether".into(), "world_nether".into()),
-                ("minecraft:the_end".into(), "world_the_end".into()),
-            ]),
+            world_aliases: BTreeMap::new(),
+            paper_worlds: BTreeMap::from(PAPER_WORLDS),
         }
     }
 }
@@ -131,10 +137,52 @@ impl Settings {
             .unwrap_or_else(|| flag.default_value())
     }
 
+    // A user-defined alias replaces only its own dimension. Never reuse a
+    // Paper world explicitly assigned to another dimension as a default.
+    pub fn implicit_worlds(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        PAPER_WORLDS.into_iter().filter(|&(id, paper)| {
+            !self.world_aliases.contains_key(id)
+                && !self.world_aliases.values().any(|world| world == paper)
+        })
+    }
+
+    // A partial WorldAliases table used to leave every omitted dimension
+    // keyed by its literal ID. Keep its data and policy together. If there
+    // are two possible archives, don't guess which one to leave unprotected.
+    fn bind_worlds(&mut self, index: &AreaIndex) -> Result<(), String> {
+        let mut defaults = BTreeMap::new();
+        for (id, paper) in self.implicit_worlds() {
+            let has = |world: &str| index.areas.values().any(|a| a.world == world);
+            let policy = |world: &str| {
+                let node = crate::permissions::world_node(world);
+                self.claim_world
+                    .get(world)
+                    .is_some_and(|flags| !flags.is_empty())
+                    || self
+                        .permission_nodes
+                        .values()
+                        .any(|entries| entries.keys().any(|name| name.eq_ignore_ascii_case(&node)))
+            };
+            let raw = has(id) || self.enable_world.contains(id) || policy(id);
+            if raw && !self.world_aliases.values().any(|world| world == id) {
+                if has(paper) || policy(paper) {
+                    return Err(format!(
+                        "世界 {id} 和 {paper} 都有领地或规则，请在 Settings.WorldAliases 中明确指定存档名称"
+                    ));
+                }
+            } else {
+                defaults.insert(id, paper);
+            }
+        }
+        self.paper_worlds = defaults;
+        Ok(())
+    }
+
     pub fn world<'a>(&'a self, dimension: &'a str) -> &'a str {
         self.world_aliases
             .get(dimension)
             .map(String::as_str)
+            .or_else(|| self.paper_worlds.get(dimension).copied())
             .unwrap_or(dimension)
     }
 }
@@ -237,7 +285,11 @@ struct StoredArea<V> {
     welcome: Option<String>,
     farewell: Option<String>,
     volumes: Vec<V>,
-    #[serde(default, skip_serializing_if = "Rules::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "stored_rules",
+        skip_serializing_if = "Rules::is_empty"
+    )]
     flags: Rules,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     members: IndexMap<String, Member>,
@@ -277,11 +329,15 @@ struct LegacyArea {
     size: Axes,
     #[serde(default)]
     index: i32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "stored_rules")]
     flags: Rules,
     #[serde(default)]
-    members: IndexMap<String, Rules>,
+    members: IndexMap<String, LegacyMember>,
 }
+
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct LegacyMember(#[serde(deserialize_with = "stored_rules")] Rules);
 
 fn default_material() -> String {
     "WHITE_STAINED_GLASS".into()
@@ -432,6 +488,12 @@ impl Store {
         }
     }
 
+    pub fn load_worlds(&self, settings: &mut Settings) -> Result<AreaIndex, String> {
+        let index = self.load()?;
+        settings.bind_worlds(&index)?;
+        Ok(index)
+    }
+
     pub fn save(&self, index: &AreaIndex) -> Result<(), String> {
         let areas = index
             .areas
@@ -510,7 +572,7 @@ impl Store {
                 let volume = Volume::legacy(pos, record.size.array(), record.index.to_string())?;
                 let mut area = Area::new(id, world.into(), None, record.owner, vec![volume]);
                 area.flags = record.flags;
-                for (name, flags) in record.members {
+                for (name, LegacyMember(flags)) in record.members {
                     area.members
                         .insert(name.to_lowercase(), Member { name, flags });
                 }
@@ -521,6 +583,14 @@ impl Store {
         for mut area in legacy {
             if index.areas.contains_key(&area.id) {
                 continue;
+            }
+            for (id, paper) in settings.implicit_worlds() {
+                if (area.world == id || area.world == paper) && area.world != settings.world(id) {
+                    return Err(format!(
+                        "旧世界 {} 与当前映射不符，请核对 Settings.WorldAliases 后再导入",
+                        area.world
+                    ));
+                }
             }
             for &flag in Flag::ALL {
                 area.flags

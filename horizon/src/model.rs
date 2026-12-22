@@ -6,6 +6,17 @@ use uuid::Uuid;
 pub type Point = [i32; 3];
 pub type Rules = BTreeMap<Flag, bool>;
 
+// Paper's AreaStore reads flag names case-insensitively in file order.
+// Restrict this to saved areas and members: server settings use exact IDs.
+pub fn stored_rules<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Rules, D::Error> {
+    let mut flags = Rules::new();
+    for (key, value) in IndexMap::<String, bool>::deserialize(input)? {
+        let flag = Flag::parse(&key).map_err(serde::de::Error::custom)?;
+        flags.insert(flag, value);
+    }
+    Ok(flags)
+}
+
 macro_rules! flags {
     ($($name:ident, $key:literal, $title:literal, $default:literal, $personal:literal);+ $(;)?) => {
         #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -223,7 +234,11 @@ impl Volume {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Member {
     pub name: String,
-    #[serde(default, skip_serializing_if = "Rules::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "stored_rules",
+        skip_serializing_if = "Rules::is_empty"
+    )]
     pub flags: Rules,
 }
 

@@ -7,7 +7,7 @@ use uuid::Uuid;
 const OWNER: Uuid = Uuid::from_u128(1);
 const GUEST: Uuid = Uuid::from_u128(2);
 
-fn area(id: u128, pos: [i32; 3], edge: i32) -> Area {
+pub(crate) fn area(id: u128, pos: [i32; 3], edge: i32) -> Area {
     Area::new(
         Uuid::from_u128(id),
         "world".into(),
@@ -114,14 +114,16 @@ fn paper_admin_diagnostics_show_localized_counters_and_recent_explosions() {
     }
 }
 
+mod member_lookup;
 mod movement;
+mod paper_worlds;
 
-mod entity_interaction_host {
+pub(crate) mod entity_interaction_host {
     use mod_api::{
         Backend, BackendMut, BackendMutRef, BackendRef, EntityRef, Host, Identifier, LivingRef,
         PermissionValue, PlayerRef, Players, ServerHost, Text, TextFormError,
         prelude::{
-            ConfigHost, EntitiesBackend, EntitiesHost, LivingHost, PlayersBackend,
+            ConfigHost, EntitiesBackend, EntitiesHost, ItemsHost, LivingHost, PlayersBackend,
             PlayersBackendMut, PlayersClientBackend, PlayersHost, PlayersServerHost,
             ServicesServerHost,
         },
@@ -131,9 +133,11 @@ mod entity_interaction_host {
     pub(super) const STAND: u32 = 31;
     pub(super) const PIG: u32 = 32;
     #[derive(Default)]
-    pub(super) struct TestHost {
+    pub(crate) struct TestHost {
         pub(super) batches: Vec<usize>,
-        pub(super) fake: FakeHost,
+        pub(crate) fake: FakeHost,
+        pub(crate) cached_profile: Option<mod_api::GameProfile>,
+        pub(crate) played: Option<u128>,
         pub(super) position: [f64; 3],
         pub(super) permissions: Option<super::named_policy::Policy>,
     }
@@ -163,7 +167,12 @@ mod entity_interaction_host {
             "minecraft:overworld"
         }
     }
-    mod_api::impl_host_areas!(TestHost, except(config, entities, living, players));
+    impl ItemsHost for TestHost {
+        fn item_key(&self, id: &Identifier) -> Option<mod_api::ItemKey> {
+            self.fake.item_key(id)
+        }
+    }
+    mod_api::impl_host_areas!(TestHost, except(config, entities, items, living, players));
 
     impl Backend for TestHost {}
     impl EntitiesBackend for TestHost {
@@ -171,7 +180,8 @@ mod entity_interaction_host {
             Some(self.position)
         }
         fn entity_block_position(&self, entity: EntityRef) -> Option<[i32; 3]> {
-            (entity.id() == STAND).then(|| crate::block_position(self.position))
+            (entity.id() == STAND || self.server_players().iter().any(|p| p.entity() == entity))
+                .then(|| crate::block_position(self.position))
         }
     }
     impl PlayersBackend for TestHost {
@@ -217,6 +227,15 @@ mod entity_interaction_host {
         }
     }
     impl PlayersServerHost for TestHost {
+        fn profile_by_name(&self, name: &str) -> Option<mod_api::GameProfile> {
+            self.cached_profile
+                .clone()
+                .filter(|p| p.name.eq_ignore_ascii_case(name))
+        }
+        fn player_last_played(&self, uuid: u128) -> Option<i64> {
+            (self.played == Some(uuid)).then_some(123)
+        }
+
         fn permission_query_read(
             &self,
             node: &mod_api::PermissionNode,
@@ -2770,7 +2789,11 @@ fn paper_numeric_settings_keep_valid_claims_available_and_enforce_signed_limits(
             .unwrap_err(),
         "领地数量达到上限",
     );
-    assert_eq!(service.add_member(id, &user, "Guest").unwrap_err(), "成员达到上限");
+    let host = entity_interaction_host::TestHost::default();
+    assert_eq!(
+        service.add_member(&host, id, &user, "Guest").unwrap_err(),
+        "成员达到上限"
+    );
     assert!(service.index.areas[&id].members.is_empty());
 }
 

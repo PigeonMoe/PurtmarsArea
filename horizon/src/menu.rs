@@ -141,11 +141,11 @@ pub fn open_current(
     player: PlayerRef,
 ) -> Result<(), String> {
     let (dimension, pos) = location(host, player)?;
-    let area = modification
-        .service()
-        .at(&dimension, pos)
-        .map(|area| area.id)
-        .ok_or("当前位置没有领地")?;
+    let area = {
+        let service = modification.service();
+        service.ready()?;
+        service.at(&dimension, pos).ok_or("当前位置没有领地")?.id
+    };
     open(modification, host, player, Page::Home(area, None))
 }
 
@@ -366,7 +366,7 @@ pub fn open(
                 {
                     view.button(
                         slot,
-                        member_head(host, &service, &member.name),
+                        member_head(host, &service, key, &member.name),
                         Action::Open(Page::Rules {
                             area: id,
                             member: Some(key.clone()),
@@ -771,15 +771,21 @@ pub fn capture_input(modification: &Mod, player: u128, raw: &str) -> bool {
 }
 
 pub fn poll_inputs(modification: &Mod, host: &mut dyn ServerHost) {
-    let sessions = {
-        let mut service = modification.service();
-        let tick = service.ticks;
+    let players = {
+        let service = modification.service();
         service
             .member_inputs
-            .extract_if(|_, session| session.input.is_some() || tick >= session.expires)
+            .iter()
+            .filter(|(_, session)| session.input.is_some() || service.ticks >= session.expires)
+            .map(|(&id, _)| id)
             .collect::<Vec<_>>()
     };
-    for (id, session) in sessions {
+    for id in players {
+        // A failed save by an earlier editor can invalidate all remaining
+        // requests, including inputs received in this same tick.
+        let Some(session) = modification.service().member_inputs.remove(&id) else {
+            continue;
+        };
         if let Some(player) = host.player(id.as_u128()) {
             let reply = match session.input.as_ref() {
                 None => "添加成员已超时，请重新打开菜单".into(),
@@ -809,8 +815,7 @@ fn accept_member_input(
     {
         return Err("位置或领地已发生变化，请重新打开菜单".into());
     }
-    service.resolve_member(host, input)?;
-    service.add_member(session.area, &actor, input)
+    service.add_member(host, session.area, &actor, input)
 }
 
 fn location(host: &dyn ServerHost, player: PlayerRef) -> Result<(String, [i32; 3]), String> {
@@ -859,10 +864,26 @@ fn clamp_page(page: usize, count: usize, capacity: usize) -> usize {
     page.min(count.saturating_sub(1) / capacity)
 }
 
-fn member_head(host: &dyn ServerHost, service: &Service, name: &str) -> Option<ItemStack> {
-    let mut head = icon(host, "player_head", &format!("&f{name}"), &["&7点击修改独立权限"])?;
-    // Paper assigns an owning player only when the displayed name is cached.
-    if let Some((uuid, _)) = service.known_players.get(&name.to_ascii_lowercase()) {
+fn member_head(
+    host: &dyn ServerHost,
+    service: &Service,
+    key: &str,
+    name: &str,
+) -> Option<ItemStack> {
+    let mut head = icon(
+        host,
+        "player_head",
+        &format!("&f{name}"),
+        &["&7点击修改独立权限"],
+    )?;
+    // A recycled display name must never replace an already bound member.
+    // Only unbound legacy names need the read-only verified account lookup.
+    let identity = Uuid::parse_str(key).ok().or_else(|| {
+        key.eq_ignore_ascii_case(name)
+            .then(|| service.resolve_member(host, name).map(|(id, _)| id))
+            .flatten()
+    });
+    if let Some(uuid) = identity {
         let profile = Tag::compound([("id", Tag::String(uuid.to_string().as_str().into()))]);
         head.apply_components(&[("minecraft:profile".into(), profile)].into()).ok()?;
     }
@@ -893,17 +914,73 @@ mod tests {
     use mod_api::{prelude::ItemsHost, testing::FakeHost};
 
     #[test]
-    fn member_head_uses_the_cached_identity_for_the_displayed_name() {
+    fn recovery_disarms_pending_edits_even_when_the_claim_id_survives() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = Mod::default();
+        let user = Uuid::from_u128(17);
+        let claim = Uuid::from_u128(1);
+        let mut service = plugin.service();
+        service.start(dir.path().into());
+        service.index.add(crate::tests::area(1, [0, 64, 0], 4)).unwrap();
+        service.save().unwrap();
+        service.menus.insert(user, Menu {
+            window: 3,
+            actions: [(4, Action::Add(claim))].into(),
+        });
+        let click = || PendingClick { player: user, window: 3, slot: 4, click: Click::Left };
+        assert!(click().action(&service).is_some());
+        service.menu_clicks.push(click());
+        service.member_inputs.insert(user, MemberInput {
+            area: claim,
+            standing_in: Some(claim),
+            dimension: "minecraft:overworld".into(),
+            expires: 100,
+            input: Some("Guest".into()),
+        });
+        std::fs::create_dir(dir.path().join("areas.yml.bak")).unwrap();
+        assert!(service.save().is_err());
+        assert!(service.ready().is_ok());
+        assert!(service.index.areas.contains_key(&claim));
+        assert!(click().action(&service).is_none());
+        assert!(service.menu_clicks.is_empty());
+        drop(service);
+        assert!(!capture_input(&plugin, user.as_u128(), "Other"));
+    }
+
+    #[test]
+    fn current_menu_reports_lock_before_looking_for_a_claim() {
+        use crate::tests::entity_interaction_host::TestHost;
+        use mod_api::prelude::PlayersHost;
+        mod_api::__private::initialize().unwrap();
+        let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = Mod::default();
+        plugin.service().start(dir.path().into());
+        let mut host = TestHost::default();
+        host.fake.join(17, 1);
+        let player = host.player(17).unwrap();
+        assert_eq!(open_current(&plugin, &mut host, player).unwrap_err(), "当前位置没有领地");
+        plugin.service().error = Some("invalid snapshot".into());
+        assert_eq!(
+            open_current(&plugin, &mut host, player).unwrap_err(),
+            "领地系统已锁定，请联系管理员修复配置或数据"
+        );
+    }
+
+    #[test]
+    fn member_head_uses_the_bound_uuid_or_a_verified_name_without_changing_the_cache() {
+        use crate::tests::entity_interaction_host::TestHost;
         let directory = tempfile::tempdir().unwrap();
         let mut service = Service::default();
         service.start(directory.path().into());
         let uuid = Uuid::from_u128(0xeba8_a277_7d55_40fd_b037_1f28_8e75_a459);
-        let mut host = FakeHost::new();
-        host.registries
+        let mut host = TestHost::default();
+        host.fake
+            .registries
             .resolve_items([Identifier::parse("minecraft:player_head").unwrap()])
             .unwrap();
-        let profile = |service: &Service, name| {
-            let head = member_head(&host, service, name).unwrap();
+        let profile = |host: &TestHost, service: &Service, key: &str, name: &str| {
+            let head = member_head(host, service, key, name).unwrap();
             let data = head.components().unwrap().as_nbt();
             assert_eq!(
                 data.get(&"minecraft:custom_name".into()),
@@ -911,16 +988,37 @@ mod tests {
             );
             data.get(&"minecraft:profile".into()).cloned()
         };
-        assert_eq!(profile(&service, "FormerName"), None);
-        service.remember(uuid, "FormerName").unwrap();
         let expected = Some(Tag::compound([(
             "id",
             Tag::String("eba8a277-7d55-40fd-b037-1f288e75a459".into()),
         )]));
-        assert_eq!(profile(&service, "formerNAME"), expected);
+        host.cached_profile = Some(mod_api::GameProfile::new(
+            uuid.as_u128(),
+            "FormerName".into(),
+            vec![],
+        ));
+        assert_eq!(profile(&host, &service, "formername", "FormerName"), None);
+        host.played = Some(uuid.as_u128());
+        assert_eq!(
+            profile(&host, &service, "formername", "FormerName"),
+            expected
+        );
+        assert!(service.known_players.is_empty());
+        service.remember(uuid, "FormerName").unwrap();
+        assert_eq!(
+            profile(&host, &service, "formername", "formerNAME"),
+            expected
+        );
         service.remember(uuid, "NewName").unwrap();
-        assert_eq!(profile(&service, "FormerName"), None);
-        assert_eq!(profile(&service, "NewName"), expected);
+        assert_eq!(profile(&host, &service, "formername", "FormerName"), None);
+        assert_eq!(profile(&host, &service, "newname", "NewName"), expected);
+        service
+            .remember(Uuid::from_u128(100), "FormerName")
+            .unwrap();
+        assert_eq!(
+            profile(&host, &service, &uuid.to_string(), "FormerName"),
+            expected
+        );
     }
 
     #[test]

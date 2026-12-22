@@ -59,9 +59,15 @@ pub(super) fn register_worlds<'a>(
         .chain(settings.enable_world.iter())
         .chain(settings.claim_world.keys())
         .map(|world| world_node(world));
+    // Permissions are collected before the archive is loaded. Both names
+    // may be needed, but only the bound world is queried during placement.
+    let implicit_worlds = settings
+        .implicit_worlds()
+        .flat_map(|(id, paper)| [world_node(id), world_node(paper)]);
     let live_worlds = dimensions
         .into_iter()
-        .map(|dimension| world_node(settings.world(dimension)));
+        .filter(|id| !settings.world_aliases.contains_key(*id))
+        .map(world_node);
     let explicit_nodes = settings.permission_nodes.values().flat_map(|entries| {
         entries
             .keys()
@@ -69,12 +75,16 @@ pub(super) fn register_worlds<'a>(
             .filter(|node| node.starts_with(WORLD_PREFIX))
     });
     for name in configured_worlds
+        .chain(implicit_worlds)
         .chain(live_worlds)
         .chain(explicit_nodes)
         .collect::<BTreeSet<_>>()
     {
-        if !name.split('.').any(str::is_empty)
-            && !name.chars().any(|c| c.is_whitespace() || c.is_control())
+        // Legacy world names may contain spaces or consecutive dots.
+        // server_node encodes them into a separate valid ASCII namespace.
+        if name
+            .strip_prefix(WORLD_PREFIX)
+            .is_some_and(|world| !world.trim().is_empty() && !world.chars().any(char::is_control))
         {
             declare(modification, name, nodes);
         }

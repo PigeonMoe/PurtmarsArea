@@ -1,6 +1,6 @@
 # PurtmarsArea for Horizon 26.4.1
 
-`2.1.1-horizon.32` 是服务端 WASM 插件。可单独使用，也可和 Slimefun 共用一份标准库。客户端无需安装。Paper 26.2 的 JAR 仅供原平台使用。
+`2.1.1-horizon.33` 是服务端 WASM 插件。可单独使用，也可和 Slimefun 共用一份标准库。客户端无需安装。Paper 26.2 的 JAR 仅供原平台使用。
 
 ## 安装与升级
 
@@ -45,7 +45,23 @@ export RUSTUP_TOOLCHAIN="$(cat "$HORIZON/tools/ci/rust-version")"
 
 完整核心的材质必须是固体且不受重力影响的方块，破碎掉落物可以使用任何非空气物品。修改材质后可用 `/pa reload` 热加载，同编号的旧版核心仍可放置。默认维度映射为 `world`、`world_nether`、`world_the_end`。如原存档的世界名称不同，请配置 `Settings.WorldAliases`，每项使用 Horizon 维度 ID 为键、既有存档的世界名称为值。
 
+只指定一个维度时，其余维度保留默认映射。以下配置仅将下界映射到存档中的 `My Nether`。
+
+```yaml
+Settings:
+  WorldAliases:
+    'minecraft:the_nether': 'My Nether'
+```
+
+旧版若已按原始维度 ID 保存领地或配置世界规则，未指定映射的维度会沿用该 ID。若原始 ID 与默认世界名都有领地或规则，插件会锁定保护，避免擅自选择存档。请先备份并核对两个世界的领地，再为该维度明确填写存档名。要沿用原始 ID，可填写 `'minecraft:overworld': 'minecraft:overworld'`。加载时不会改名或合并存档。世界权限节点继续使用存档名，含空格的名称可加引号，例如 `'PurtmarsArea.bypass.My Nether'`。
+
+保存失败时，插件会作废已打开的管理菜单、排队的点击和成员输入，再从磁盘回读。即使回读的领地 UUID 相同，也要重新打开菜单。回读失败后进入保护锁定，修复数据后请执行 `/pa reload`。
+
 旧 Paper `areas.yml` 支持 schema 2/3。原始 `save/<世界名>.yml` 可放在 `legacy-save` 并执行 `/pa import`。同一存档避免两个引擎同时写入。旧玩家缓存中的名称只有同时存在相应 UUID 的玩家存档时才用于导入；其余仅含名称的记录在玩家以匹配名称进入时绑定 UUID。此后改名仍按 UUID 匹配，已知名称与 UUID 保存在 `known-players.yml`。读取失败会锁定插件已接管的保护路径，保留源文件。领地写入使用同目录原子替换，并留一份上一快照。
+
+领地和成员存档中的权限名沿用 Paper 的大小写规则，`BUILD` 与 `build` 表示同一权限。若同一权限有多种拼写，以文件中最后出现的值为准。未知权限和非布尔值仍会阻止加载或导入。
+
+使用 `/pa add` 或成员菜单时，优先查找同名在线玩家。离线玩家需有本服已保存的玩家记录，或同时有宿主缓存和游玩记录。查看头像和添加成员均不会绑定其他领地的旧账号。已绑定的成员头像按 UUID 匹配，旧存档的纯名称记录在本人登录或导入时本人在线才会绑定。
 
 `Settings.PermissionNodes` 按玩家 UUID 设置 Paper 权限节点。管理和保护绕过分别默认继承 Horizon 的 OP 状态，普通玩家默认可以创建领地，未配置的按世界绕过权限按 Paper 规则继承 OP。权限节点使用小写，旧配置的混合大小写键仍可识别。同一 UUID 同时包含小写键和旧拼写时使用小写键。以下配置授予一名玩家管理权限和下界创建资格，同时继续对该玩家执行领地保护规则。
 
