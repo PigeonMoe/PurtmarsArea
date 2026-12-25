@@ -1,11 +1,12 @@
 use crate::defaults::DEFAULT_CONFIG;
 use crate::model::{
-    Area, AreaIndex, Flag, Member, Point, Rules, Volume, player_name, stored_rules,
+    Area, AreaIndex, Flag, Member, Point, Rules, Volume, player_name, required_text, stored_rules,
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 mod files;
+mod paper;
 pub use files::Store;
 use uuid::Uuid;
 
@@ -210,8 +211,11 @@ pub struct Core {
 
 #[derive(Clone, Copy, Deserialize)]
 struct Axes {
+    #[serde(deserialize_with = "paper_int::<0, _>")]
     x: i32,
+    #[serde(deserialize_with = "paper_int::<0, _>")]
     y: i32,
+    #[serde(deserialize_with = "paper_int::<0, _>")]
     z: i32,
 }
 
@@ -270,16 +274,23 @@ impl Core {
 
 #[derive(Deserialize, Serialize)]
 struct Snapshot<V> {
-    schema: u8,
+    #[serde(deserialize_with = "paper_int::<0, _>")]
+    schema: i32,
+    #[serde(
+        deserialize_with = "paper::unique_areas",
+        bound(deserialize = "V: Deserialize<'de>")
+    )]
     areas: IndexMap<Uuid, StoredArea<V>>,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 struct StoredArea<V> {
+    #[serde(deserialize_with = "required_text")]
     world: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner_uuid: Option<Uuid>,
+    #[serde(deserialize_with = "required_text")]
     owner_name: String,
     name: Option<String>,
     welcome: Option<String>,
@@ -298,36 +309,52 @@ struct StoredArea<V> {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 struct Absolute {
+    #[serde(deserialize_with = "paper::coordinate")]
     x: i32,
+    #[serde(deserialize_with = "paper::coordinate")]
     y: i32,
+    #[serde(deserialize_with = "paper::coordinate")]
     z: i32,
+    #[serde(deserialize_with = "paper::coordinate")]
     min_x: i32,
+    #[serde(deserialize_with = "paper::coordinate")]
     min_y: i32,
+    #[serde(deserialize_with = "paper::coordinate")]
     min_z: i32,
+    #[serde(deserialize_with = "paper::coordinate")]
     max_x: i32,
+    #[serde(deserialize_with = "paper::coordinate")]
     max_y: i32,
+    #[serde(deserialize_with = "paper::coordinate")]
     max_z: i32,
-    #[serde(default = "default_core")]
+    #[serde(default = "default_core", deserialize_with = "read_core")]
     core: String,
 }
 
 #[derive(Deserialize)]
 struct Radius {
+    #[serde(deserialize_with = "paper::coordinate")]
     x: i32,
+    #[serde(deserialize_with = "paper::coordinate")]
     y: i32,
+    #[serde(deserialize_with = "paper::coordinate")]
     z: i32,
+    #[serde(deserialize_with = "paper::coordinate")]
     rx: i32,
+    #[serde(deserialize_with = "paper::coordinate")]
     ry: i32,
+    #[serde(deserialize_with = "paper::coordinate")]
     rz: i32,
-    #[serde(default = "default_core")]
+    #[serde(default = "default_core", deserialize_with = "read_core")]
     core: String,
 }
 
 #[derive(Deserialize)]
 struct LegacyArea {
+    #[serde(deserialize_with = "required_text")]
     owner: String,
     size: Axes,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "paper_int::<0, _>")]
     index: i32,
     #[serde(default, deserialize_with = "stored_rules")]
     flags: Rules,
@@ -350,6 +377,10 @@ fn default_core() -> String {
     "0".into()
 }
 
+fn read_core<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(input)?.unwrap_or_else(default_core))
+}
+
 fn decode<T: serde::de::DeserializeOwned>(contents: &str) -> Result<T, String> {
     serde_yaml_ng::from_str(contents).map_err(|err| err.to_string())
 }
@@ -365,11 +396,7 @@ fn decode_snapshot<V>(
             .into_iter()
             .map(&convert)
             .collect::<Result<Vec<_>, _>>()?;
-        if volumes.is_empty()
-            || volumes.len() > 257
-            || record.world.trim().is_empty()
-            || record.owner_name.trim().is_empty()
-        {
+        if volumes.is_empty() || volumes.len() > 257 {
             return Err(format!("无效领地存档：{id}"));
         }
         let mut area = Area::new(
@@ -392,14 +419,16 @@ fn decode_snapshot<V>(
 pub fn parse(contents: &str) -> Result<AreaIndex, String> {
     #[derive(Deserialize)]
     struct Header {
-        schema: u8,
+        #[serde(deserialize_with = "paper_int::<0, _>")]
+        schema: i32,
     }
 
-    match decode::<Header>(contents)?.schema {
-        2 => decode_snapshot(decode::<Snapshot<Radius>>(contents)?, |v| {
+    let contents = paper::document(contents)?;
+    match decode::<Header>(&contents)?.schema {
+        2 => decode_snapshot(decode::<Snapshot<Radius>>(&contents)?, |v| {
             Volume::legacy([v.x, v.y, v.z], [v.rx, v.ry, v.rz], v.core)
         }),
-        3 => decode_snapshot(decode::<Snapshot<Absolute>>(contents)?, |v| {
+        3 => decode_snapshot(decode::<Snapshot<Absolute>>(&contents)?, |v| {
             Volume::new(
                 [v.x, v.y, v.z],
                 [v.min_x, v.min_y, v.min_z],
@@ -423,7 +452,7 @@ impl Store {
         let contents = self
             .read("config.yml")?
             .unwrap_or_else(|| DEFAULT_CONFIG.into());
-        let mut config: Config = decode(&contents)?;
+        let mut config: Config = decode(&paper::document(&contents)?)?;
         config.settings.max_radius = config.settings.max_radius.min(128);
         config.settings.max_side_length = config.settings.max_side_length.min(256);
         if config.cores.is_empty()
@@ -549,13 +578,13 @@ impl Store {
             let Some(world) = name.strip_suffix(".yml") else {
                 continue;
             };
-            if world.is_empty() {
+            if world.trim().is_empty() {
                 return Err("无效旧世界名称".into());
             }
             let yaml = self
                 .read(&format!("legacy-save/{name}"))?
                 .ok_or("旧世界文件已移除")?;
-            let records: IndexMap<String, LegacyArea> = decode(&yaml)?;
+            let records: IndexMap<String, LegacyArea> = decode(&paper::document(&yaml)?)?;
             for (location, record) in records {
                 let id = legacy_id(world, &location);
                 let pos = location
@@ -566,13 +595,14 @@ impl Store {
                     .ok()
                     .and_then(|parts| parts.try_into().ok())
                     .ok_or_else(|| format!("无效旧坐标：{location}"))?;
-                if record.owner.trim().is_empty() {
-                    return Err(format!("无效旧领地主人：{}", record.owner));
-                }
                 let volume = Volume::legacy(pos, record.size.array(), record.index.to_string())?;
                 let mut area = Area::new(id, world.into(), None, record.owner, vec![volume]);
                 area.flags = record.flags;
                 for (name, LegacyMember(flags)) in record.members {
+                    // The legacy key becomes a required name in the saved snapshot.
+                    if name.trim().is_empty() {
+                        return Err(format!("旧领地 {world} {location} 的成员名不能为空"));
+                    }
                     area.members
                         .insert(name.to_lowercase(), Member { name, flags });
                 }

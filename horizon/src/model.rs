@@ -6,6 +6,13 @@ use uuid::Uuid;
 pub type Point = [i32; 3];
 pub type Rules = BTreeMap<Flag, bool>;
 
+// Paper's AreaStore.required distinguishes YAML null from a quoted "null".
+pub fn required_text<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    Option::<String>::deserialize(input)?
+        .filter(|text| !text.trim().is_empty())
+        .ok_or_else(|| serde::de::Error::custom("必填字段不能为空"))
+}
+
 // Paper's AreaStore reads flag names case-insensitively in file order.
 // Restrict this to saved areas and members: server settings use exact IDs.
 pub fn stored_rules<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Rules, D::Error> {
@@ -233,6 +240,7 @@ impl Volume {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Member {
+    #[serde(deserialize_with = "required_text")]
     pub name: String,
     #[serde(
         default,

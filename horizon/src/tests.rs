@@ -116,6 +116,7 @@ fn paper_admin_diagnostics_show_localized_counters_and_recent_explosions() {
 
 mod member_lookup;
 mod movement;
+mod paper_snapshots;
 mod paper_worlds;
 
 pub(crate) mod entity_interaction_host {
