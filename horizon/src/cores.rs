@@ -5,7 +5,7 @@ use crate::{
 };
 use mod_api::{
     BlockItemPlacedEvent, Compound, HostBlockStates, HostTransaction, Identifier, ItemKey,
-    ItemStack, PlayerRef, ServerHost, Tag,
+    ItemPlace, ItemResource, ItemStack, PlayerRef, ServerHost, Tag,
 };
 use uuid::Uuid;
 
@@ -25,6 +25,11 @@ pub(super) fn give_naturally(
     player: PlayerRef,
     stack: ItemStack,
 ) -> Result<(), String> {
+    enum SlotError {
+        Hidden,
+        Refused,
+    }
+    let resource = ItemResource::of(&stack);
     let mut slots: [Option<ItemStack>; 36] = std::array::from_fn(|_| None);
     for (slot, existing) in player.inventory_slots(host).ok_or("无法读取玩家背包")? {
         if let Some(slot) = slots.get_mut(slot as usize) {
@@ -52,14 +57,32 @@ pub(super) fn give_naturally(
             if inserted == 0 {
                 continue;
             }
-            let mut updated = stack.clone();
-            updated
-                .set_count(stored + inserted)
-                .map_err(|_| "无效核心物品数量")?;
-            player
-                .set_inventory_slot(host, slot as u32, Some(updated))
-                .map_err(|error| format!("核心发放失败：{error:?}"))?;
-            count -= inserted;
+            let place = ItemPlace::PlayerSlot {
+                player: player.uuid(),
+                slot: slot as i32,
+            };
+            // A removed mod's stack is omitted from inventory_slots. PlayerSlot
+            // can redirect an insert elsewhere (even to a drop) and still report
+            // success. Roll back that spill before trying the next candidate.
+            let result = host.transaction(|host, tx| {
+                if place.insert(host, tx, &resource, inserted) != inserted {
+                    return Err(SlotError::Refused);
+                }
+                match place.stack(host) {
+                    Some(after)
+                        if after.count() == stored + inserted && resource.matches(&after) =>
+                    {
+                        Ok(())
+                    }
+                    None if existing.is_none() => Err(SlotError::Hidden),
+                    _ => Err(SlotError::Refused),
+                }
+            });
+            match result {
+                Ok(()) => count -= inserted,
+                Err(SlotError::Hidden) => continue,
+                Err(SlotError::Refused) => return Err("核心发放失败，请检查玩家背包".into()),
+            }
         }
         if count > 0 {
             // Paper dropItemNaturally receives the original remainder even above the material limit.

@@ -114,6 +114,7 @@ fn paper_admin_diagnostics_show_localized_counters_and_recent_explosions() {
     }
 }
 
+mod core_inventory;
 mod member_lookup;
 mod movement;
 mod paper_snapshots;
