@@ -1,9 +1,9 @@
 use crate::{Mod, actor, service::Actor, store::Store};
 use mod_api::{
-    NodeDefault, PermissionContext, PermissionDeclaration as PermissionNodeRegistration,
-    PermissionLevel, PermissionRead, PermissionValue, PermissionValueType,
+    Host, NodeDefault, PermissionContext, PermissionDeclaration as PermissionNodeRegistration,
+    PermissionError, PermissionLevel, PermissionNode, PermissionRead, PermissionValue,
+    PermissionValueType, PlayerRef, ServerHost,
 };
-use mod_api::{PermissionNode, PlayerRef, ServerHost};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -139,10 +139,29 @@ fn resolve(
             PermissionValue::Integer(i64::from(level)),
         )
     });
+    resolve_answer(
+        modification,
+        uuid,
+        name,
+        host.permission_query_read(&node, uuid, contexts.as_slice()),
+        || {
+            join.filter(|_| host.player(uuid).is_none())
+                .map(|level| level > 0)
+        },
+    )
+}
+
+fn resolve_answer(
+    modification: &Mod,
+    uuid: u128,
+    name: &str,
+    answer: Result<PermissionRead, PermissionError>,
+    offline_operator: impl FnOnce() -> Option<bool>,
+) -> bool {
     let Ok(PermissionRead {
         value: PermissionValue::Boolean(granted),
         builtin,
-    }) = host.permission_query_read(&node, uuid, contexts.as_slice())
+    }) = answer
     else {
         return false;
     };
@@ -151,15 +170,69 @@ fn resolve(
     if !builtin {
         return granted;
     }
-    let fallback = join
-        .filter(|_| host.player(uuid).is_none())
-        .map_or(granted, |level| level > 0);
+    let fallback = offline_operator().unwrap_or(granted);
     let service = modification.service();
     service.config.as_ref().map_or(fallback, |config| {
         config
             .settings
             .permission(Uuid::from_u128(uuid), name, fallback)
     })
+}
+
+pub fn bypass_node() -> PermissionNode {
+    PermissionNode::new(BYPASS, PermissionValueType::Boolean)
+}
+
+// Dispatch the selected policy before locking the area store. Even a failed
+// policy is a resolved denial of bypass, never a request to try the local node.
+pub fn event_bypass(
+    modification: &Mod,
+    uuid: u128,
+    offline_operator: Option<bool>,
+    query: impl FnOnce(&PermissionNode) -> Result<PermissionRead, PermissionError>,
+) -> bool {
+    let node = bypass_node();
+    resolve_answer(modification, uuid, BYPASS, query(&node), || {
+        offline_operator
+    })
+}
+
+pub fn snapshot_actor(
+    modification: &Mod,
+    uuid: u128,
+    name: &str,
+    level: u8,
+    query: impl FnOnce(&PermissionNode) -> Result<PermissionRead, PermissionError>,
+) -> Actor {
+    Actor {
+        uuid: Uuid::from_u128(uuid),
+        name: name.to_owned(),
+        operator: level > 0,
+        named: Resolved {
+            bypass: Some(event_bypass(modification, uuid, None, query)),
+            ..Default::default()
+        },
+    }
+}
+
+pub fn shared_bypass(
+    modification: &Mod,
+    host: &dyn Host,
+    uuid: u128,
+    offline_operator: Option<bool>,
+) -> bool {
+    event_bypass(modification, uuid, offline_operator, |node| {
+        host.permission_query_shared(node, uuid, &[])
+    })
+}
+
+pub fn shared_actor(modification: &Mod, host: &dyn Host, player: PlayerRef) -> Option<Actor> {
+    let mut actor = actor(host, player)?;
+    actor.named.bypass = Some(
+        host.player(player.uuid()) == Some(player)
+            && shared_bypass(modification, host, player.uuid(), None),
+    );
+    Some(actor)
 }
 
 fn query(modification: &Mod, host: &dyn ServerHost, name: &str, player: PlayerRef) -> bool {

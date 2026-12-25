@@ -346,6 +346,7 @@ impl Service {
         operator: bool,
         dimension: &str,
         pos: Point,
+        bypass: Option<bool>,
     ) -> bool {
         if self.store.is_none() {
             return true;
@@ -360,7 +361,10 @@ impl Service {
             uuid,
             name: name.unwrap_or_default().to_owned(),
             operator,
-            named: Default::default(),
+            named: crate::permissions::Resolved {
+                bypass,
+                ..Default::default()
+            },
         };
         self.core(dimension, pos).is_none() && self.allowed(&actor, dimension, pos, Flag::Build)
     }

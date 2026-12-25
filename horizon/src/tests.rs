@@ -119,6 +119,7 @@ mod member_lookup;
 mod movement;
 mod paper_snapshots;
 mod paper_worlds;
+mod shared_permissions;
 
 pub(crate) mod entity_interaction_host {
     use mod_api::{
@@ -142,6 +143,10 @@ pub(crate) mod entity_interaction_host {
         pub(crate) played: Option<u128>,
         pub(super) position: [f64; 3],
         pub(super) permissions: Option<super::named_policy::Policy>,
+        pub(super) shared_answer: Option<(
+            u128,
+            Result<mod_api::PermissionRead, mod_api::PermissionError>,
+        )>,
     }
 
     impl Host for TestHost {
@@ -157,6 +162,20 @@ pub(crate) mod entity_interaction_host {
     impl PlayersHost for TestHost {
         fn player(&self, uuid: u128) -> Option<PlayerRef> {
             self.fake.player(uuid)
+        }
+        fn permission_query_shared(
+            &self,
+            node: &mod_api::PermissionNode,
+            uuid: u128,
+            contexts: &[mod_api::PermissionContext],
+        ) -> Result<mod_api::PermissionRead, mod_api::PermissionError> {
+            if let Some((expected, answer)) = &self.shared_answer {
+                assert_eq!(*expected, uuid);
+                assert_eq!(node.name, crate::permissions::BYPASS);
+                assert!(contexts.is_empty());
+                return answer.clone();
+            }
+            self.permission_query_read(node, uuid, contexts)
         }
     }
     impl LivingHost for TestHost {
@@ -451,11 +470,11 @@ fn devices_use_saved_owner_and_member_uuids_without_a_live_player_name() {
     service.index.add(claim).unwrap();
     let dim = "minecraft:overworld";
     let stranger = Uuid::from_u128(3);
-    assert!(service.allows_device_build(OWNER, None, false, dim, [0, 63, 0]));
-    assert!(service.allows_device_build(GUEST, None, false, dim, [0, 63, 0]));
-    assert!(!service.allows_device_build(stranger, None, false, dim, [0, 63, 0]));
-    assert!(service.allows_device_build(stranger, None, true, dim, [0, 63, 0]));
-    assert!(!service.allows_device_build(OWNER, None, true, dim, [0, 64, 0]));
+    assert!(service.allows_device_build(OWNER, None, false, dim, [0, 63, 0], None));
+    assert!(service.allows_device_build(GUEST, None, false, dim, [0, 63, 0], None));
+    assert!(!service.allows_device_build(stranger, None, false, dim, [0, 63, 0], None));
+    assert!(service.allows_device_build(stranger, None, true, dim, [0, 63, 0], None));
+    assert!(!service.allows_device_build(OWNER, None, true, dim, [0, 64, 0], None));
 }
 
 #[test]
@@ -1307,6 +1326,7 @@ fn damage_uses_player_responsibility_or_natural_rules_by_victim_kind() {
         inside,
         "minecraft:player",
         true,
+        None,
         None
     ));
     assert!(denied(
@@ -1315,7 +1335,8 @@ fn damage_uses_player_responsibility_or_natural_rules_by_victim_kind() {
         inside,
         "minecraft:player",
         true,
-        Some(&owner)
+        Some(&owner),
+        None
     ));
     assert!(!denied(
         &mut service,
@@ -1323,6 +1344,7 @@ fn damage_uses_player_responsibility_or_natural_rules_by_victim_kind() {
         inside,
         "minecraft:pig",
         true,
+        None,
         None
     ));
     assert!(denied(
@@ -1331,7 +1353,8 @@ fn damage_uses_player_responsibility_or_natural_rules_by_victim_kind() {
         inside,
         "minecraft:pig",
         true,
-        Some(&guest)
+        Some(&guest),
+        None
     ));
     assert!(!denied(
         &mut service,
@@ -1339,14 +1362,7 @@ fn damage_uses_player_responsibility_or_natural_rules_by_victim_kind() {
         inside,
         "minecraft:pig",
         true,
-        Some(&owner)
-    ));
-    assert!(denied(
-        &mut service,
-        dim,
-        inside,
-        "minecraft:oak_boat",
-        false,
+        Some(&owner),
         None
     ));
     assert!(denied(
@@ -1355,7 +1371,17 @@ fn damage_uses_player_responsibility_or_natural_rules_by_victim_kind() {
         inside,
         "minecraft:oak_boat",
         false,
-        Some(&guest)
+        None,
+        None
+    ));
+    assert!(denied(
+        &mut service,
+        dim,
+        inside,
+        "minecraft:oak_boat",
+        false,
+        Some(&guest),
+        None
     ));
     assert!(!denied(
         &mut service,
@@ -1363,7 +1389,8 @@ fn damage_uses_player_responsibility_or_natural_rules_by_victim_kind() {
         inside,
         "minecraft:oak_boat",
         false,
-        Some(&owner)
+        Some(&owner),
+        None
     ));
 }
 

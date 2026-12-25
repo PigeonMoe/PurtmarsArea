@@ -71,6 +71,7 @@ pub fn denies_entity_damage(
     kind: &str,
     living: bool,
     player: Option<&DamagePlayer>,
+    bypass: Option<bool>,
 ) -> bool {
     if service.store.is_none() {
         return false;
@@ -94,7 +95,10 @@ pub fn denies_entity_damage(
         uuid: Uuid::from_u128(player.uuid),
         name: player.name.clone(),
         operator: player.permission > 0,
-        named: Default::default(),
+        named: crate::permissions::Resolved {
+            bypass,
+            ..Default::default()
+        },
     };
     let denied = !service.allowed(&actor, dimension, pos, flag);
     if denied {

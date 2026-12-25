@@ -65,6 +65,14 @@ impl Hooks for Mod {
         permissions::register(self, host, event.nodes);
     }
 
+    fn permission_gather_level_nodes(
+        &self,
+        _: &dyn ServerHost,
+        event: &mut mod_api::PermissionGatherLevelNodesEvent<'_>,
+    ) {
+        event.nodes.push(permissions::bypass_node());
+    }
+
     fn server_started(&self, host: &mut dyn ServerHost, event: &mut ServerStartedEvent) {
         if event.dedicated {
             let mut service = self.service();
@@ -321,7 +329,7 @@ impl Hooks for Mod {
     ) -> Flow {
         let Some(actor) = host
             .player(event.player)
-            .and_then(|player| actor(host, player))
+            .and_then(|player| permissions::shared_actor(self, host, player))
         else {
             return Flow::Continue;
         };
@@ -581,28 +589,25 @@ impl Hooks for Mod {
         let Some(player) = host.player(event.player) else {
             return Flow::Continue;
         };
-        let pos = block_position(event.position);
-        let mut service = self.service();
-        if service.store.is_none() {
-            return Flow::Continue;
-        }
         if event.target_kind == "minecraft:player" {
             let source_dim = player
                 .dimension(host)
                 .map(|dimension| dimension.to_string());
             let source_pos = player.entity().block_position(host);
             return flow(combat::denies_pvp(
-                &service,
+                &self.service(),
                 source_dim.as_deref().zip(source_pos),
                 event.dimension,
                 event.position,
             ));
         }
         let flag = combat::target_flag(event.target_kind, true);
-        let Some(actor) = actor(host, player) else {
+        let Some(actor) = permissions::shared_actor(self, host, player) else {
             return Flow::Continue;
         };
-        if !service.allowed(&actor, event.dimension, pos, flag) {
+        let pos = block_position(event.position);
+        let mut service = self.service();
+        if service.store.is_some() && !service.allowed(&actor, event.dimension, pos, flag) {
             service.queue_denial(actor.uuid, flag);
             return Flow::Cancel;
         }
@@ -694,7 +699,7 @@ impl Hooks for Mod {
     ) -> Flow {
         let Some(actor) = host
             .player(event.player)
-            .and_then(|player| actor(host, player))
+            .and_then(|player| permissions::shared_actor(self, host, player))
         else {
             return Flow::Continue;
         };
@@ -871,11 +876,10 @@ impl Hooks for Mod {
         } else {
             Flag::Redstone
         };
-        let player = event.player.map(|uuid| Actor {
-            uuid: Uuid::from_u128(uuid),
-            name: event.name.to_owned(),
-            operator: event.permission_level > 0,
-            named: Default::default(),
+        let player = event.player.map(|uuid| {
+            permissions::snapshot_actor(self, uuid, event.name, event.permission_level, |node| {
+                host.permission_query_snapshot(node, uuid)
+            })
         });
         flow(
             self.service()
@@ -885,14 +889,13 @@ impl Hooks for Mod {
 
     fn farmland_trample_pre(
         &self,
-        _: &dyn mod_api::LoopContext,
+        host: &dyn mod_api::LoopContext,
         event: &mut mod_api::FarmlandTramplePreEvent<'_>,
     ) -> Flow {
-        let actor = event.player.map(|uuid| Actor {
-            uuid: Uuid::from_u128(uuid),
-            name: event.name.to_owned(),
-            operator: event.permission_level > 0,
-            named: Default::default(),
+        let actor = event.player.map(|uuid| {
+            permissions::snapshot_actor(self, uuid, event.name, event.permission_level, |node| {
+                host.permission_query_snapshot(node, uuid)
+            })
         });
         flow(self.service().blocks_physical_trigger(
             event.dimension,
@@ -938,9 +941,12 @@ impl Hooks for Mod {
 
     fn player_block_ignite_pre(
         &self,
-        _: &dyn LevelHost,
+        host: &dyn LevelHost,
         event: &mut mod_api::PlayerBlockIgnitePreEvent<'_>,
     ) -> Flow {
+        let bypass = permissions::event_bypass(self, event.player, None, |node| {
+            host.permission_query_snapshot(node, event.player)
+        });
         let player = Uuid::from_u128(event.player);
         let mut service = self.service();
         if service.allows_device_build(
@@ -949,6 +955,7 @@ impl Hooks for Mod {
             event.permission_level > 0,
             dimension_name(&event.dimension),
             point(event.pos),
+            Some(bypass),
         ) {
             return Flow::Continue;
         }
@@ -974,14 +981,13 @@ impl Hooks for Mod {
 
     fn block_growth_candidate_pre(
         &self,
-        _: &dyn LevelHost,
+        host: &dyn LevelHost,
         event: &mut mod_api::BlockGrowthCandidatePreEvent<'_>,
     ) -> Flow {
-        let player = event.player.map(|uuid| Actor {
-            uuid: Uuid::from_u128(uuid),
-            name: event.name.to_owned(),
-            operator: event.permission_level > 0,
-            named: Default::default(),
+        let player = event.player.filter(|_| event.fertilized).map(|uuid| {
+            permissions::snapshot_actor(self, uuid, event.name, event.permission_level, |node| {
+                host.permission_query_snapshot(node, uuid)
+            })
         });
         flow(self.service().blocks_growth(
             dimension_name(&event.dimension),
@@ -1301,9 +1307,17 @@ impl Hooks for Mod {
 
     fn entity_damage_target_pre(
         &self,
-        _: &mut dyn mod_api::LevelRandomHost,
+        host: &mut dyn mod_api::LevelRandomHost,
         event: &mut mod_api::EntityDamageTargetPreEvent<'_>,
     ) -> Flow {
+        let bypass = event
+            .player
+            .filter(|_| event.target_kind != "minecraft:player")
+            .map(|p| {
+                permissions::event_bypass(self, p.uuid, None, |node| {
+                    host.permission_query_snapshot(node, p.uuid)
+                })
+            });
         flow(combat::denies_entity_damage(
             &mut self.service(),
             event.dimension,
@@ -1311,14 +1325,18 @@ impl Hooks for Mod {
             event.target_kind,
             event.alive_kind,
             event.player,
+            bypass,
         ))
     }
 
     fn vehicle_damage_pre(
         &self,
-        _: &dyn mod_api::Host,
+        host: &dyn mod_api::Host,
         event: &mut mod_api::VehicleDamagePreEvent<'_>,
     ) -> Flow {
+        let bypass = event
+            .player
+            .map(|player| permissions::shared_bypass(self, host, player.uuid, None));
         flow(combat::denies_entity_damage(
             &mut self.service(),
             event.dimension,
@@ -1326,6 +1344,7 @@ impl Hooks for Mod {
             event.kind,
             false,
             event.player,
+            bypass,
         ))
     }
 
@@ -1482,13 +1501,17 @@ impl Mod {
         dimension: &str,
         pos: Point,
     ) -> Flow {
-        let online_name = host.player(owner).and_then(|player| player.name(host));
+        let online = host.player(owner);
+        let online_name = online.and_then(|player| player.name(host));
+        let bypass =
+            permissions::shared_bypass(self, host, owner, online.is_none().then_some(operator));
         flow(!self.service().allows_device_build(
             Uuid::from_u128(owner),
             online_name.as_deref(),
             operator,
             dimension,
             pos,
+            Some(bypass),
         ))
     }
 
