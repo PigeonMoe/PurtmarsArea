@@ -10,6 +10,7 @@ mod model;
 mod permissions;
 mod presentation;
 mod service;
+mod slimefun;
 mod store;
 mod travel;
 
@@ -388,54 +389,21 @@ impl Hooks for Mod {
             *event.cancellation_result = InteractionResult::Fail;
             return Flow::Cancel;
         }
-        if event.cancelled {
-            return Flow::Continue;
-        }
-        let level = host.level(dimension);
-        let block_key = level.and_then(|level| level.block(host, pos));
-        let block = block_key.map(|key| key.id(host));
-        let flag = block.as_deref().and_then(interaction_flag);
-        {
+        let (core, slimefun_loaded) = {
             let mut service = self.service();
             service.clicked_cores.remove(&uuid);
             service.pending_placements.remove(&uuid);
-        }
-        let under = [pos[0], pos[1].saturating_sub(1), pos[2]];
-        let over = [pos[0], pos[1].saturating_add(1), pos[2]];
-        let slimefun_loaded = self.service().slimefun_loaded;
-        let slimefun = if slimefun_loaded {
-            let wooden_fence = block_key
-                .is_some_and(|key| host.block_in_tag(key, "minecraft:wooden_fences") == Some(true));
-            let at = |point| {
-                level
-                    .and_then(|level| level.block(host, point))
-                    .map(|key| key.id(host))
-            };
-            let below_machine =
-                wooden_fence || block.as_deref() == Some("minecraft:nether_brick_fence");
-            let under_block = at(under);
-            let above_machine = wooden_fence
-                && under_block.as_deref() == Some("minecraft:cauldron")
-                && at(over).as_deref() == Some("minecraft:dispenser");
-            let workbench = (block.as_deref() == Some("minecraft:crafting_table"))
-                .then(|| slimefun_workbench_dispenser(pos, &at))
-                .flatten();
-            let chamber = (block.as_deref() == Some("minecraft:cauldron"))
-                .then(|| pressure_chamber(pos, &at))
-                .flatten();
-            (below_machine
-                && under_block.as_deref() == Some("minecraft:dispenser")
-                && self.check(host, player, dimension, under, Flag::Container) == Flow::Cancel)
-                || (above_machine
-                    && self.check(host, player, dimension, over, Flag::Container) == Flow::Cancel)
-                || workbench.or(chamber).is_some_and(|dispenser| {
-                    self.check(host, player, dimension, dispenser, Flag::Container) == Flow::Cancel
-                })
-        } else {
-            false
+            (
+                service.core(dimension, pos).map(|area| area.id),
+                service.slimefun_loaded,
+            )
         };
-        let core = self.service().core(dimension, pos).map(|area| area.id);
-        if let Some(area) = core {
+        if event.cancelled {
+            return Flow::Continue;
+        }
+        // An earlier listener can deny the block independently of the held item.
+        let use_block = *event.use_block != TriState::False;
+        if use_block && let Some(area) = core {
             if event.click.hand == mod_api::Hand::Main {
                 let page = if event
                     .click
@@ -461,12 +429,31 @@ impl Hooks for Mod {
             }
             return Flow::Cancel;
         }
-        if slimefun
-            || flag
-                .is_some_and(|flag| self.check(host, player, dimension, pos, flag) == Flow::Cancel)
+        if use_block
+            && let Some(level) = host.level(dimension)
+            && let Some(block) = level.block(host, pos)
         {
-            *event.cancellation_result = InteractionResult::Fail;
-            return Flow::Cancel;
+            let material = block.id(host);
+            let inputs = if slimefun_loaded && event.click.hand == mod_api::Hand::Main {
+                slimefun::inputs(
+                    host,
+                    level,
+                    pos,
+                    block,
+                    &material,
+                    *event.use_item != TriState::False && event.click.stack.is_some(),
+                )
+            } else {
+                Vec::new()
+            };
+            let checks = inputs
+                .into_iter()
+                .map(|input| (input, Flag::Container))
+                .chain(interaction_flag(&material).map(|flag| (pos, flag)));
+            if self.check_all(host, player, dimension, checks) == Flow::Cancel {
+                *event.cancellation_result = InteractionResult::Fail;
+                return Flow::Cancel;
+            }
         }
         let stack = event.click.stack;
         // Paper checks both faces for every block item, including a tagged claim core.
@@ -476,7 +463,8 @@ impl Hooks for Mod {
             let adjacent =
                 std::array::from_fn(|axis| pos[axis].saturating_add(event.click.hit.face[axis]));
             let target_core = self.service().core(dimension, adjacent).is_some();
-            if target_core
+            if core.is_some()
+                || target_core
                 || self.check(host, player, dimension, pos, Flag::Build) == Flow::Cancel
                 || self.check(host, player, dimension, adjacent, Flag::Build) == Flow::Cancel
             {
@@ -1105,6 +1093,40 @@ impl Hooks for Mod {
         )
     }
 
+    // /spreadplayers has a separate per-entity hook. Check after normal destination rewrites.
+    #[listener(priority = -100)]
+    fn spread_players_teleport(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut mod_api::SpreadPlayersTeleportEvent<'_>,
+    ) -> Flow {
+        let Some(uuid) = event.player else {
+            return Flow::Continue;
+        };
+        if self.service().store.is_none() {
+            return Flow::Continue;
+        }
+        let Some(player) = host
+            .player(uuid)
+            .filter(|p| p.entity().id() == event.entity)
+        else {
+            return Flow::Cancel;
+        };
+        let Some(origin) = player.dimension(host) else {
+            return Flow::Cancel;
+        };
+        // The host would silently revert a non-finite rewrite to an unseen destination.
+        if !event.target.iter().all(|v| v.is_finite()) {
+            return Flow::Cancel;
+        }
+        self.teleport(
+            host,
+            player,
+            (&origin.to_string(), block_position(event.from)),
+            (event.dimension, block_position(*event.target)),
+        )
+    }
+
     fn player_teleport_pre(
         &self,
         host: &mut dyn ServerHost,
@@ -1681,7 +1703,19 @@ impl Mod {
         pos: Point,
         flag: Flag,
     ) -> Flow {
-        if self.service().store.is_none() {
+        self.check_all(host, player, dimension, [(pos, flag)])
+    }
+
+    // Use one live permission decision for all inputs of this click, never across clicks.
+    fn check_all(
+        &self,
+        host: &mut dyn ServerHost,
+        player: PlayerRef,
+        dimension: &str,
+        checks: impl IntoIterator<Item = (Point, Flag)>,
+    ) -> Flow {
+        let mut checks = checks.into_iter().peekable();
+        if checks.peek().is_none() || self.service().store.is_none() {
             return Flow::Continue;
         }
         let Some(actor) = permissions::bypass_actor(self, host, player) else {
@@ -1689,9 +1723,11 @@ impl Mod {
         };
         let notice = {
             let mut service = self.service();
-            if service.store.is_none() || service.allowed(&actor, dimension, pos, flag) {
+            let Some((_, flag)) =
+                checks.find(|&(pos, flag)| !service.allowed(&actor, dimension, pos, flag))
+            else {
                 return Flow::Continue;
-            }
+            };
             service.denial(actor.uuid, flag)
         };
         if let Some(notice) = notice {
@@ -1855,58 +1891,6 @@ fn entity_interaction(kind: &str, held: Option<String>) -> Flag {
         _ if held.as_deref() == Some("minecraft:lead") => Flag::Leash,
         _ => Flag::Build,
     }
-}
-
-fn slimefun_workbench_dispenser(
-    table: Point,
-    at: impl Fn(Point) -> Option<String>,
-) -> Option<Point> {
-    let [x, y, z] = table;
-    let mut first_dispenser = None;
-    // Slimefun recognizes any rotated Magic Workbench and looks up its
-    // inventory by the first horizontal dispenser in this order.
-    for (dx, dz) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
-        let dispenser = [x.saturating_add(dx), y, z.saturating_add(dz)];
-        if at(dispenser).as_deref() != Some("minecraft:dispenser") {
-            continue;
-        }
-        let inventory = *first_dispenser.get_or_insert(dispenser);
-        let shelf = [x.saturating_sub(dx), y, z.saturating_sub(dz)];
-        if at(shelf).as_deref() == Some("minecraft:bookshelf") {
-            return Some(inventory);
-        }
-    }
-    let under = [x, y.saturating_sub(1), z];
-    (at(under).as_deref() == Some("minecraft:dispenser")).then_some(under)
-}
-
-fn pressure_chamber(cauldron: Point, at: impl Fn(Point) -> Option<String>) -> Option<Point> {
-    let [x, y, z] = cauldron;
-    let middle = [x, y.saturating_add(1), z];
-    let top = [x, y.saturating_add(2), z];
-    if at(middle).as_deref() != Some("minecraft:glass")
-        || at(top).as_deref() != Some("minecraft:dispenser")
-    {
-        return None;
-    }
-    [0, 2]
-        .into_iter()
-        .any(|axis| {
-            [
-                (cauldron, "minecraft:piston"),
-                (middle, "minecraft:piston"),
-                (top, "minecraft:smooth_stone_slab"),
-            ]
-            .into_iter()
-            .all(|(pos, material)| {
-                [-1, 1].into_iter().all(|side| {
-                    let mut side_pos = pos;
-                    side_pos[axis] = side_pos[axis].saturating_add(side);
-                    at(side_pos).as_deref() == Some(material)
-                })
-            })
-        })
-        .then_some(top)
 }
 
 fn creature_spawn_flag(kind: &str, living: bool) -> Option<Flag> {

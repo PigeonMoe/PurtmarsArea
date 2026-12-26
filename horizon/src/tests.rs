@@ -1113,7 +1113,7 @@ fn only_a_double_chest_menu_checks_the_connected_half_across_a_claim_boundary() 
 
 #[test]
 fn workbench_protects_the_dispenser_selected_by_the_actual_horizontal_structure() {
-    use crate::slimefun_workbench_dispenser;
+    use crate::slimefun::workbench_dispenser;
     const WORKBENCH: [i32; 3] = [3, 64, 0];
     const BELOW: [i32; 3] = [3, 63, 0];
     let east = [4, 64, 0];
@@ -1128,7 +1128,7 @@ fn workbench_protects_the_dispenser_selected_by_the_actual_horizontal_structure(
         (BELOW, "minecraft:dispenser"),
     ]);
     let selected = |blocks: &BTreeMap<_, &str>| {
-        slimefun_workbench_dispenser(WORKBENCH, |pos| {
+        workbench_dispenser(WORKBENCH, |pos| {
             blocks.get(&pos).copied().map(str::to_owned)
         })
     };
@@ -1190,14 +1190,18 @@ fn pressure_chamber_guard_requires_every_block_in_one_axis() {
             }
         }
         assert_eq!(
-            crate::pressure_chamber(center, |pos| blocks.get(&pos).map(|s| (*s).to_owned())),
+            crate::slimefun::pressure_chamber(center, |pos| blocks
+                .get(&pos)
+                .map(|s| (*s).to_owned())),
             Some([4, 67, -3])
         );
         let mut broken = [4, 66, -3];
         broken[axis] -= 1;
         blocks.remove(&broken);
         assert_eq!(
-            crate::pressure_chamber(center, |pos| blocks.get(&pos).map(|s| (*s).to_owned())),
+            crate::slimefun::pressure_chamber(center, |pos| blocks
+                .get(&pos)
+                .map(|s| (*s).to_owned())),
             None
         );
     }
@@ -1936,6 +1940,52 @@ fn retired_occupation_messages_do_not_require_a_player_healthy_store_or_claim() 
     plugin.service().error = Some("测试锁定".into());
     verify(&mut host);
     assert_eq!(fs::read(dir.path().join("areas.yml")).unwrap(), disk);
+}
+
+#[test]
+fn another_plugins_block_denial_preserves_the_item_decision_and_does_not_open_a_core() {
+    use mod_api::{
+        BlockClick, BlockHit, Flow, Hand, Hooks, HostSide, InteractionResult, LevelDimension,
+        LogicalSide, RightClickBlockEvent, TriState, testing::FakeHost,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = crate::Mod::default();
+    let mut host = FakeHost::new();
+    let pos = [0, 64, 0];
+    {
+        let mut service = plugin.service();
+        service.start(dir.path().into());
+        service.index.add(area(1, pos, 8)).unwrap();
+    }
+    mod_api::__private::initialize().unwrap();
+    let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+    host.join(OWNER.as_u128(), 11);
+    let click = BlockClick::from(mod_api::__private::built::BlockClick {
+        side: LogicalSide::Server,
+        dimension: LevelDimension::Overworld,
+        pos,
+        hit: BlockHit::new(pos.map(f64::from), [0, 1, 0], false),
+        hand: Hand::Main,
+        stack: None,
+        player: OWNER.as_u128(),
+        player_entity_id: 11,
+    });
+    let mut answer = InteractionResult::Pass;
+    let mut item = TriState::True;
+    let outcome = plugin.right_click_block(
+        HostSide::Server(&mut host),
+        &mut RightClickBlockEvent {
+            click: &click,
+            use_block: &mut TriState::False,
+            use_item: &mut item,
+            cancellation_result: &mut answer,
+            cancelled: false,
+        },
+    );
+    assert_eq!(outcome, Flow::Continue);
+    assert_eq!(item, TriState::True);
+    assert_eq!(answer, InteractionResult::Pass);
+    assert!(plugin.service().menus.is_empty());
 }
 
 #[test]
