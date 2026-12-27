@@ -9,6 +9,9 @@ use mod_api::{
 };
 use uuid::Uuid;
 
+mod refunds;
+pub(super) use refunds::Refunds;
+
 const CORE: &str = "purtmarsarea:core";
 const BROKEN: &str = "purtmarsarea:broken-core";
 const LIFE_SKILLS_ITEM: &str = "pigeonmoe:life_skills_item";
@@ -24,6 +27,15 @@ pub(super) fn give_naturally(
     host: &mut dyn ServerHost,
     player: PlayerRef,
     stack: ItemStack,
+) -> Result<(), String> {
+    give(host, player, stack, true)
+}
+
+fn give(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    stack: ItemStack,
+    drop_overflow: bool,
 ) -> Result<(), String> {
     enum SlotError {
         Hidden,
@@ -85,6 +97,9 @@ pub(super) fn give_naturally(
             }
         }
         if count > 0 {
+            if !drop_overflow {
+                return Err("请为返还的领地核心留出背包空间".into());
+            }
             // Paper dropItemNaturally receives the original remainder even above the material limit.
             let mut overflow = stack.clone();
             overflow.set_count(count).map_err(|_| "无效核心物品数量")?;
@@ -404,27 +419,8 @@ pub fn placed(plugin: &Mod, host: &mut dyn ServerHost, event: &BlockItemPlacedEv
             }
         }
         Err(error) => {
-            // The game has placed the block but has not consumed the stack yet.
-            // Returning the item is only safe after the changed block was removed.
-            if let Some(level) = player.level(host)
-                && level.remove_block(host, event.pos, false)
-                && let Some(mut refund) = ItemStack::new(event.stack.item(), 1)
-                && refund
-                    .set_components(
-                        event
-                            .stack
-                            .components()
-                            .map(|parts| parts.as_nbt().clone())
-                            .unwrap_or_default(),
-                    )
-                    .is_ok()
-            {
-                let [x, y, z] = event.pos.map(|coord| f64::from(coord) + 0.5);
-                if !player.is_creative(host).unwrap_or(false) {
-                    let _ = level.spawn_item(host, x, y, z, refund, 10);
-                }
-            }
-            let _ = player.tell(host, message(format!("无法保存领地：{error}")));
+            let outcome = plugin.refunds.undo(host, player, event);
+            let _ = player.tell(host, message(format!("无法保存领地：{error}。{outcome}")));
         }
     }
 }

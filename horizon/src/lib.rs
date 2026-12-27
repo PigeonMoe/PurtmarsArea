@@ -38,6 +38,7 @@ struct Mod {
     boundary_particle: std::sync::OnceLock<mod_api::ParticleKey>,
     survey_particle: std::sync::OnceLock<mod_api::ParticleKey>,
     slimefun_loaded: std::sync::atomic::AtomicBool,
+    refunds: cores::Refunds,
     travel: travel::Travel,
 }
 
@@ -88,6 +89,7 @@ impl Hooks for Mod {
     }
 
     fn server_stopping(&self, host: &mut dyn ServerHost, _: &mut ServerStoppingEvent) {
+        self.refunds.clear();
         self.travel.clear(host);
         *self.service() = Service::default();
     }
@@ -120,6 +122,7 @@ impl Hooks for Mod {
                 service.denied_shots.clear();
                 std::mem::take(&mut service.pending_notices)
             };
+            self.refunds.tick(host);
             for (id, notice) in notices {
                 if let Some(player) = host.player(id.as_u128()) {
                     tell(host, player, notice);
@@ -224,6 +227,7 @@ impl Hooks for Mod {
     }
 
     fn player_logged_in(&self, _: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
+        self.refunds.join(event.player);
         let uuid = Uuid::from_u128(event.player);
         let mut service = self.service();
         if let Err(error) = service.remember(uuid, event.name) {
@@ -232,6 +236,7 @@ impl Hooks for Mod {
     }
 
     fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
+        self.refunds.quit(event.player);
         self.travel.cancel(host, event.player);
         self.service().quit(Uuid::from_u128(event.player));
     }
@@ -273,7 +278,7 @@ impl Hooks for Mod {
         let dimension = &dimension.to_string();
         let uuid = Uuid::from_u128(player.uuid());
         let clicked_core = self.service().clicked_cores.remove(&uuid);
-        if let Some(core_id) = clicked_core {
+        if let Some((core_id, stack)) = clicked_core {
             if matches!(event.placement, Placement::Multi(_)) {
                 return Flow::Cancel;
             }
@@ -294,6 +299,10 @@ impl Hooks for Mod {
             );
             return match prepared {
                 Ok(area) => {
+                    if let Err(error) = self.refunds.before_place(host, player, &stack) {
+                        tell(host, player, error);
+                        return Flow::Cancel;
+                    }
                     self.service().pending_placements.insert(uuid, area);
                     Flow::Continue
                 }
@@ -472,7 +481,9 @@ impl Hooks for Mod {
                 return Flow::Cancel;
             }
         }
-        if let Some(marker) = stack.and_then(cores::marker) {
+        if let Some(stack) = stack
+            && let Some(marker) = cores::marker(stack)
+        {
             let id = match marker {
                 cores::Marker::Broken => {
                     tell(host, player, "破碎的领地核心需要修补后才能使用");
@@ -481,7 +492,9 @@ impl Hooks for Mod {
                 }
                 cores::Marker::Core(id) => id,
             };
-            self.service().clicked_cores.insert(uuid, id);
+            self.service()
+                .clicked_cores
+                .insert(uuid, (id, stack.clone()));
         }
         Flow::Continue
     }
@@ -615,6 +628,21 @@ impl Hooks for Mod {
                     || service.crosses(event.dimension, event.pos, event.target)
                     || !service.natural(event.dimension, event.target, Flag::RedstonePerform)),
         )
+    }
+
+    fn mod_action_pre(
+        &self,
+        host: &dyn mod_api::Host,
+        event: &mut mod_api::ModActionPreEvent<'_>,
+    ) -> Flow {
+        if event.topic != "slimefun:industrial_miner_chest" {
+            return Flow::Continue;
+        }
+        flow(!slimefun::miner_chest_allowed(
+            self,
+            host,
+            event.payload_json,
+        ))
     }
 
     fn device_placement_pre(

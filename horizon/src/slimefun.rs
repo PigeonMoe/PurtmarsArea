@@ -1,6 +1,42 @@
 //! Input inventories accessed by Slimefun without opening a vanilla container.
-use crate::model::Point;
+use crate::{
+    Mod,
+    model::{Flag, Point},
+    permissions,
+};
 use mod_api::{BlockKey, Host, LevelRef, Tag};
+
+// Slimefun can tick a miner long after its owner clicked the blast furnace.
+// Check the physical chest half, using the miner's dimension even if the
+// player has since moved, disconnected or changed membership.
+pub(super) fn miner_chest_allowed(plugin: &Mod, host: &dyn Host, payload: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Request<'a> {
+        player: &'a str,
+        dimension: &'a str,
+        position: Point,
+    }
+    let Ok(request) = serde_json::from_str::<Request<'_>>(payload) else {
+        return false;
+    };
+    let Ok(owner) = uuid::Uuid::parse_str(request.player) else {
+        return false;
+    };
+    if mod_api::Identifier::parse_namespaced(request.dimension).is_none() {
+        return false;
+    }
+    let name = host
+        .player(owner.as_u128())
+        .and_then(|player| player.name(host));
+    let bypass = permissions::shared_bypass(plugin, host, owner.as_u128(), None);
+    let service = plugin.service();
+    if service.store.is_none() {
+        return true;
+    }
+    let actor = service.device_actor(owner, name.as_deref(), false, Some(bypass));
+    service.core(request.dimension, request.position).is_none()
+        && service.allowed(&actor, request.dimension, request.position, Flag::Container)
+}
 
 pub(super) fn inputs(
     host: &dyn Host,

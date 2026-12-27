@@ -266,3 +266,100 @@ fn a_missing_level_answer_cannot_restore_static_or_operator_bypass() {
         Flow::Continue
     );
 }
+
+#[test]
+fn miner_chest_uses_the_current_container_flag_even_for_an_offline_owner() {
+    mod_api::__private::initialize().unwrap();
+    let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = claim(dir.path());
+    let mut host = TestHost {
+        fake: FakeHost::new(),
+        ..Default::default()
+    };
+    let topic = "slimefun:industrial_miner_chest";
+    let payload = |id, pos| {
+        serde_json::json!({"player": format!("{id}"), "dimension": WORLD, "position": pos})
+            .to_string()
+    };
+    let check = |host: &TestHost, topic, payload_json: &str| {
+        plugin.mod_action_pre(
+            host,
+            &mut mod_api::ModActionPreEvent {
+                topic,
+                payload_json,
+                cancelled: false,
+            },
+        )
+    };
+    let inside = payload(GUEST, [1, 64, 0]);
+    {
+        let mut service = plugin.service();
+        let flags = &mut service.index.areas.get_mut(&OWNER).unwrap().flags;
+        flags.insert(Flag::Container, false);
+        flags.insert(Flag::Build, true);
+    }
+    host.shared_answer = Some((GUEST.as_u128(), answer(false, false)));
+    assert_eq!(check(&host, topic, &inside), Flow::Cancel);
+    assert_eq!(
+        check(&host, topic, &payload(GUEST, [50, 64, 0])),
+        Flow::Continue
+    );
+    assert_eq!(
+        check(&host, "slimefun:multiblock_interact", &inside),
+        Flow::Continue
+    );
+    assert_eq!(
+        check(&host, "foreign:industrial_miner_chest", ""),
+        Flow::Continue
+    );
+    for invalid in [
+        "{}",
+        "null",
+        "[]",
+        r#"{"player":"bad","dimension":"minecraft:overworld","position":[0,0,0]}"#,
+    ] {
+        assert_eq!(check(&host, topic, invalid), Flow::Cancel);
+    }
+    host.shared_answer = Some((OWNER.as_u128(), answer(false, false)));
+    assert_eq!(
+        check(&host, topic, &payload(OWNER, [1, 64, 0])),
+        Flow::Continue
+    );
+    host.shared_answer = Some((GUEST.as_u128(), answer(false, true)));
+    assert_eq!(check(&host, topic, &inside), Flow::Continue);
+    assert_eq!(
+        check(&host, topic, &payload(GUEST, [0, 64, 0])),
+        Flow::Cancel
+    );
+    host.shared_answer = Some((GUEST.as_u128(), answer(false, false)));
+    assert_eq!(check(&host, topic, &inside), Flow::Cancel);
+    {
+        let mut service = plugin.service();
+        service.remember(GUEST, "Guest").unwrap();
+        let claim = service.index.areas.get_mut(&OWNER).unwrap();
+        claim.flags.insert(Flag::Build, false);
+        claim.members.insert(
+            "guest".into(),
+            Member {
+                name: "Guest".into(),
+                flags: [(Flag::Container, true)].into(),
+            },
+        );
+    }
+    assert_eq!(check(&host, topic, &inside), Flow::Continue);
+    plugin
+        .service()
+        .index
+        .areas
+        .get_mut(&OWNER)
+        .unwrap()
+        .members
+        .clear();
+    assert_eq!(check(&host, topic, &inside), Flow::Cancel);
+    host.fake.join(GUEST.as_u128(), 22).name = "Guest".into();
+    host.shared_answer = Some((GUEST.as_u128(), answer(false, true)));
+    assert_eq!(check(&host, topic, &inside), Flow::Continue);
+    host.shared_answer = Some((GUEST.as_u128(), Err(PermissionError::HandlerFailed)));
+    assert_eq!(check(&host, topic, &inside), Flow::Cancel);
+}

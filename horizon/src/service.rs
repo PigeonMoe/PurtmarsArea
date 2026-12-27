@@ -56,7 +56,7 @@ pub struct Service {
     pub explosions: VecDeque<String>,
     pub known_players: KnownPlayers,
     known_player_storage_ok: bool,
-    pub clicked_cores: HashMap<Uuid, String>,
+    pub clicked_cores: HashMap<Uuid, (String, mod_api::ItemStack)>,
     ruler_block_clicks: HashMap<Uuid, (String, u64)>,
     locked_block_clicks: HashMap<Uuid, LockedBlockClick>,
     pub pending_placements: HashMap<Uuid, Area>,
@@ -351,13 +351,24 @@ impl Service {
         if self.store.is_none() {
             return true;
         }
+        let actor = self.device_actor(uuid, online_name, operator, bypass);
+        self.core(dimension, pos).is_none() && self.allowed(&actor, dimension, pos, Flag::Build)
+    }
+
+    pub fn device_actor(
+        &self,
+        uuid: Uuid,
+        online_name: Option<&str>,
+        operator: bool,
+        bypass: Option<bool>,
+    ) -> Actor {
         let name = online_name.or_else(|| {
             self.known_players
                 .values()
                 .find(|(known, _)| *known == uuid)
                 .map(|(_, name)| name.as_str())
         });
-        let actor = Actor {
+        Actor {
             uuid,
             name: name.unwrap_or_default().to_owned(),
             operator,
@@ -365,8 +376,7 @@ impl Service {
                 bypass,
                 ..Default::default()
             },
-        };
-        self.core(dimension, pos).is_none() && self.allowed(&actor, dimension, pos, Flag::Build)
+        }
     }
 
     pub fn natural(&self, dimension: &str, pos: Point, flag: Flag) -> bool {
