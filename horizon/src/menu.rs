@@ -391,15 +391,11 @@ pub fn open(
             }
         }
     };
-    let mut title = Text::literal(view.title);
-    if view.title == TRAVEL_TITLE {
-        title.style.insertion = Some("pigeonmoe:life_skills_menu".into());
-    }
     let window = host
         .open_menu(
             player.uuid(),
             (view.items.len() / 9) as u8,
-            title,
+            Text::literal(view.title),
             view.items,
             MenuReplace::InPlace,
         )
