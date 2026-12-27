@@ -1,6 +1,6 @@
 # PurtmarsArea
 
-Horizon 26.4.1 的开发和发布基准为 `codex/horizon-26.4.1`，本次 `2.1.1-horizon.40` 同步到 `Horizon` 分支。领地插件使用服务端 WASM 包 `purtmarsarea.hmod`。**旧服首次启用前须停服迁移领地数据，并停用原生版。** 详见 [安装、迁移和验证](horizon/README.md)。
+Horizon 26.4.1 的开发分支 `codex/horizon-26.4.1` 已更新到 `2.1.1-horizon.41`，支持可选的领地菜单样式。此前同步到 `Horizon` 分支的版本为 `2.1.1-horizon.40`。领地插件使用服务端 WASM 包 `purtmarsarea.hmod`。**旧服首次启用前须停服迁移领地数据，并停用原生版。** 详见 [安装、迁移和验证](horizon/README.md)。
 
 Paper 26.2 沿用原版 `PurtmarsArea.jar`（2.1.1+26.2）。[下载发布附件](https://github.com/PigeonMoe/PurtmarsArea/releases/latest) 后核对 `SHA256SUMS`，各版本的验证范围见 `verification.json`。
 

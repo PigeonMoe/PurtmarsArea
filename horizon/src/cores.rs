@@ -336,6 +336,10 @@ pub fn text(value: &str) -> Tag {
     if !buffer.is_empty() {
         children.push(style.component(&buffer));
     }
+    // A blank line is a literal. Vanilla rejects an explicitly empty "extra".
+    if children.is_empty() {
+        return Tag::compound([("text", Tag::String("".into())), ("italic", Tag::Byte(0))]);
+    }
     if children.len() == 1 {
         return children.pop().unwrap();
     }
@@ -344,6 +348,17 @@ pub fn text(value: &str) -> Tag {
         ("italic".into(), Tag::Byte(0)),
         ("extra".into(), Tag::List(children)),
     ]))
+}
+
+#[test]
+fn blank_core_lore_omits_the_optional_sibling_list() {
+    for value in ["", "&a", "§b&l"] {
+        let line = text(value);
+        assert_eq!(line.get("text"), Some(&Tag::String("".into())));
+        assert_eq!(line.get("italic"), Some(&Tag::Byte(0)));
+        assert!(line.get("extra").is_none());
+    }
+    assert!(matches!(text("&aA&bB").get("extra"), Some(Tag::List(parts)) if parts.len() == 2));
 }
 
 struct TextFormat {

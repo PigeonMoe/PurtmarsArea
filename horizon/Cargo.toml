@@ -1,6 +1,6 @@
 [package]
 name = "purtmarsarea"
-version = "2.1.1-horizon.40"
+version = "2.1.1-horizon.41"
 edition = "2024"
 publish = false
 

@@ -13,6 +13,31 @@ use mod_api::{
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+// The decoration translates to an empty string on a client without the pack.
+// Keep the ordinary title outside the font style so it works in both cases.
+fn menu_frame(title: Text, rows: u8) -> Text {
+    let key = format!("pigeonmoe.ui.v1.area.{rows}");
+    let mut frame = Text::translate_with_fallback(key, "", Vec::new());
+    frame.style.font = Some("pigeonmoe:menu_v1".into());
+    frame.style.color = Some("white".into());
+    frame.style.shadow_color = Some(0);
+    Text::literal("").append(frame).append(title)
+}
+
+#[cfg(test)]
+#[test]
+fn optional_frame_preserves_the_vanilla_title() {
+    let mut label = Text::literal("领地传送");
+    label.style.color = Some("gold".into());
+    for rows in 1..=6 {
+        let menu = menu_frame(label.clone(), rows);
+        assert_eq!(menu.plain(), "领地传送");
+        assert_eq!(menu.children[0].plain(), "");
+        assert_eq!(menu.children[0].style.shadow_color, Some(0));
+        assert_eq!(menu.children[1], label);
+    }
+}
+
 const FLAG_SLOTS: [usize; 22] = [
     10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 24, 25, 28, 29, 30, 31, 32, 33, 34, 37,
 ];
@@ -391,11 +416,12 @@ pub fn open(
             }
         }
     };
+    let rows = (view.items.len() / 9) as u8;
     let window = host
         .open_menu(
             player.uuid(),
-            (view.items.len() / 9) as u8,
-            Text::literal(view.title),
+            rows,
+            menu_frame(Text::literal(view.title), rows),
             view.items,
             MenuReplace::InPlace,
         )
