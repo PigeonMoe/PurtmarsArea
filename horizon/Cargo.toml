@@ -1,11 +1,11 @@
 [package]
 name = "purtmarsarea"
-version = "2.1.1-horizon.38"
+version = "2.1.1-horizon.39"
 edition = "2024"
 publish = false
 
 [package.metadata.horizon]
-sdk = "c7edf210c7fc79046efe4e79cc82da871761c0c5"
+sdk = "7861c3e5b940790aaec1242b05d1519e8cc157b2"
 
 [lib]
 crate-type = ["rlib", "cdylib"]

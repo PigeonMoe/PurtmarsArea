@@ -88,7 +88,7 @@ pub fn draw_boundaries(modification: &Mod, host: &mut dyn ServerHost) {
                         && area.enabled(Flag::Particle, Flag::Particle.default_value())
                 })
                 .flat_map(|area| &area.volumes);
-            boundary_points(volumes, viewer, &config.settings.particle)
+            scheduled_boundary_points(volumes, viewer, &config.settings.particle)
         };
         for at in points {
             let _ = player.particle(host, &options, None, at);
@@ -96,14 +96,35 @@ pub fn draw_boundaries(modification: &Mod, host: &mut dyn ServerHost) {
     }
 }
 
+/// Paper's periodic task first checks the distance to the core, including Y.
+/// A ruler preview is requested explicitly and uses only the visible edges.
+pub fn scheduled_boundary_points<'a>(
+    volumes: impl Iterator<Item = &'a Volume>,
+    viewer: [f64; 3],
+    config: &Particle,
+) -> Vec<[f64; 3]> {
+    let range = config.effective().range;
+    let nearby = volumes.filter(|volume| {
+        let radius = [0, 2].map(|axis| {
+            let center = volume.core_pos[axis];
+            center.abs_diff(volume.min[axis]).max(center.abs_diff(volume.max[axis]))
+        });
+        let limit = range + f64::from(radius[0].max(radius[1]));
+        let distance_sq = volume.core_pos.into_iter().zip(viewer)
+            .map(|(center, pos)| (f64::from(center) - pos).powi(2))
+            .sum::<f64>();
+        distance_sq <= limit.powi(2)
+    });
+    boundary_points(nearby, viewer, config)
+}
+
 pub fn boundary_points<'a>(
     volumes: impl Iterator<Item = &'a Volume>,
     viewer: [f64; 3],
     config: &Particle,
 ) -> Vec<[f64; 3]> {
-    let range = config.range.clamp(1.0, 128.0);
-    let distance = config.distance.max(0.5);
-    let budget = config.budget.clamp(0, 2000) as usize;
+    let Particle { range, distance, budget, .. } = config.effective();
+    let budget = budget as usize;
     let within = |pos: [f64; 3], radius: f64| {
         pos.into_iter()
             .zip(viewer)

@@ -102,6 +102,17 @@ fn paper_int<'de, const DEFAULT: i32, D: serde::Deserializer<'de>>(
         _ => DEFAULT,
     })
 }
+impl Particle {
+    pub fn effective(&self) -> Self {
+        Self {
+            period: self.period.max(1),
+            distance: self.distance.max(0.5),
+            range: self.range.clamp(1.0, 128.0),
+            budget: self.budget.clamp(0, 2000),
+        }
+    }
+}
+
 impl Default for Particle {
     fn default() -> Self {
         Self {

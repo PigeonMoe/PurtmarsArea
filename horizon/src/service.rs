@@ -224,7 +224,7 @@ impl Service {
             return false;
         };
         // Paper's repeating task runs every 20 ticks and only counts healthy runs.
-        let period = config.settings.particle.period.max(1) as u64;
+        let period = config.settings.particle.effective().period as u64;
         self.particle_seconds = self.particle_seconds.saturating_add(1);
         self.particle_seconds.is_multiple_of(period)
     }
@@ -502,7 +502,7 @@ impl Service {
         if self
             .notices
             .get(&actor)
-            .is_some_and(|last| now.saturating_sub(*last) < 1000)
+            .is_some_and(|last| now.saturating_sub(*last) <= 1000)
         {
             return None;
         }
@@ -812,6 +812,9 @@ impl Service {
 
     pub fn quit(&mut self, uuid: Uuid) {
         self.notices.remove(&uuid);
+        // Delivery runs at tick end. A new login with the same UUID must not
+        // receive the previous session's queued message.
+        self.pending_notices.retain(|(player, _)| *player != uuid);
         self.occupations.remove(&uuid);
         self.clicked_cores.remove(&uuid);
         self.ruler_block_clicks.remove(&uuid);

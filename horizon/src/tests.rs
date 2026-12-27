@@ -91,6 +91,33 @@ fn paper_admin_diagnostics_show_localized_counters_and_recent_explosions() {
         }
     }
     assert_eq!(
+        run("settings"),
+        [
+            "已启用世界 1 个，领地上限 10 个，单个领地成员上限 100 人",
+            "成员输入时限 60 秒，水平扩建边长上限 64 格",
+            "边界粒子每 2 秒刷新，范围 50 格，间距 1.5 格，每人每轮上限 500 个",
+        ]
+    );
+    {
+        let mut service = plugin.service();
+        let settings = &mut service.config.as_mut().unwrap().settings;
+        settings.area_limit = -1;
+        settings.member_limit = -1;
+        settings.member_input_timeout = 800;
+        settings.particle.period = 0;
+        settings.particle.budget = 9000;
+        settings.particle.range = 600.0;
+        settings.particle.distance = 0.01;
+    }
+    assert_eq!(
+        run("settings"),
+        [
+            "已启用世界 1 个，领地上限 0 个，单个领地成员上限 0 人",
+            "成员输入时限 300 秒，水平扩建边长上限 64 格",
+            "边界粒子每 1 秒刷新，范围 128 格，间距 0.5 格，每人每轮上限 2000 个",
+        ]
+    );
+    assert_eq!(
         run("mirror"),
         [
             "保护拦截计数（本次启动）：",
@@ -2160,9 +2187,13 @@ fn locked_item_use_matches_the_block_hand_and_stack_or_counts_a_new_event() {
     }
     assert_eq!(service.pending_notices.len(), 1);
     assert!(service.deny_locked_block_click(GUEST, dimension, pos, Hand::Main, Some(&stack)));
+    service.queue_denial(OWNER, Flag::Pick);
     service.quit(GUEST);
+    assert_eq!(service.pending_notices.len(), 1);
+    assert_eq!(service.pending_notices[0].0, OWNER);
     assert!(service.deny_locked_item_click(GUEST, dimension, Hand::Off, &stack, || panic!()));
     assert_eq!(service.pending_notices.len(), 2);
+    assert_eq!(service.pending_notices[1].0, GUEST);
 }
 
 #[test]
@@ -2766,7 +2797,10 @@ fn host_clock_rate_limits_notices_independently_of_tick_rate() {
     service.clock_millis = 999;
     assert!(service.denial(GUEST, Flag::Build).is_none());
     service.clock_millis = 1000;
+    assert!(service.denial(GUEST, Flag::Build).is_none());
+    service.clock_millis = 1001;
     assert!(service.denial(GUEST, Flag::Build).is_some());
+    assert_eq!(service.denials[&Flag::Build], 4);
     assert!(service.occupation(GUEST, id).is_none());
     service.clock_millis = 2000;
     assert!(service.occupation(GUEST, id).is_some());
@@ -2995,6 +3029,7 @@ fn named_policy_controls_the_command_tree_execution_protection_and_creation() {
     fn completions(plugin: &crate::Mod, host: &TestHost) -> Vec<String> {
         let mut suggestions = vec![
             Suggestion::new((3, 3), "status"),
+            Suggestion::new((3, 3), "settings"),
             Suggestion::new((3, 3), "help"),
         ];
         crate::commands::complete(
@@ -3014,14 +3049,14 @@ fn named_policy_controls_the_command_tree_execution_protection_and_creation() {
             .collect()
     }
 
-    fn status(plugin: &crate::Mod, host: &mut TestHost) -> Result<Vec<mod_api::Text>, String> {
+    fn admin_command(plugin: &crate::Mod, host: &mut TestHost, action: &str) -> Result<Vec<mod_api::Text>, String> {
         let player = host.player(GUEST.as_u128()).unwrap();
         let source = CommandSource::Player {
             player,
             permission: PermissionLevel::All,
         };
         let command = CommandInvocation::new(
-            vec!["pa".into(), "status".into()],
+            vec!["pa".into(), action.into()],
             Vec::new(),
             DimensionKey::OVERWORLD,
             [0.; 3],
@@ -3069,8 +3104,10 @@ fn named_policy_controls_the_command_tree_execution_protection_and_creation() {
     host.fake.join(OWNER.as_u128(), 11).name = "Owner".into();
     let guest = host.player(GUEST.as_u128()).unwrap();
     let owner = host.player(OWNER.as_u128()).unwrap();
-    assert_eq!(completions(&plugin, &host), ["status", "help"]);
-    assert!(status(&plugin, &mut host).is_ok());
+    assert_eq!(completions(&plugin, &host), ["status", "settings", "help"]);
+    for action in ["status", "settings"] {
+        assert!(admin_command(&plugin, &mut host, action).is_ok());
+    }
     assert_eq!(
         plugin.check(
             &mut host,
@@ -3099,7 +3136,12 @@ fn named_policy_controls_the_command_tree_execution_protection_and_creation() {
     attach(&mut host, &plugin, Some("test.policy"));
     assert!(hidden(&plugin, &host, GUEST.as_u128(), 4).contains(&"pa status".into()));
     assert_eq!(completions(&plugin, &host), ["help"]);
-    assert_eq!(status(&plugin, &mut host).unwrap_err(), "需要管理员权限");
+    for action in ["status", "settings"] {
+        assert_eq!(admin_command(&plugin, &mut host, action).unwrap_err(), "需要管理员权限");
+        for root in ["pa", "area", "purtmarsarea"] {
+            assert!(hidden(&plugin, &host, GUEST.as_u128(), 4).contains(&format!("{root} {action}")));
+        }
+    }
     assert_eq!(
         plugin.check(
             &mut host,
@@ -3152,4 +3194,23 @@ fn native_build_embeds_the_same_defaults_as_the_editable_package() {
         crate::STARTER_RECIPE,
         include_bytes!("../data/purtmarsarea/starter_recipe.json").as_slice()
     );
+}
+
+#[test]
+fn periodic_particles_use_horizontal_radii_and_viewer_height_before_spending_budget() {
+    use crate::presentation::{boundary_points, scheduled_boundary_points};
+    let settings = crate::store::Particle { range: 5.0, distance: 1.0, budget: 1, period: 1 };
+    let tall = Volume::new([0, 64, 0], [-2, -64, -2], [1, 319, 1], "starter".into()).unwrap();
+    let viewer = [0.0, 300.0, 0.0];
+    // An explicit expansion preview can still show edges near the viewer.
+    assert_eq!(boundary_points([&tall].into_iter(), viewer, &settings).len(), 1);
+    assert!(scheduled_boundary_points([&tall].into_iter(), viewer, &settings).is_empty());
+    let local = Volume::sized([0, 300, 0], [4; 3], "starter".into()).unwrap();
+    let visible = scheduled_boundary_points([&tall, &local].into_iter(), viewer, &settings);
+    assert_eq!(visible, vec![[-2.0, 298.0, -2.0]]);
+    // At the exact outer limit the positive, longer Z edge is still visible.
+    let extended = Volume::new([4, 64, 0], [3, 63, -1], [5, 65, 9], "starter".into()).unwrap();
+    let at = |z| scheduled_boundary_points([&extended].into_iter(), [4.0, 64.0, z], &settings);
+    assert_eq!(at(14.0).len(), 1);
+    assert!(at(14.01).is_empty());
 }

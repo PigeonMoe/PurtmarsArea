@@ -24,6 +24,7 @@ const ADMIN: &[&str] = &[
     "import",
     "mirror",
     "status",
+    "settings",
     "explosions",
 ];
 
@@ -71,6 +72,7 @@ pub fn register(commands: &mut Vec<Command>) {
             "mirror",
             "explosions",
             "status",
+            "settings",
             "item [core:purtmarsarea:completion_word] [target:purtmarsarea:completion_word] [count:purtmarsarea:completion_word] [extra:text]",
         ] {
             commands.push(Command::new(&format!("{root} {usage}")));
@@ -221,7 +223,7 @@ pub fn run(
                 colored("/pa set 权限 true/false [成员] | name 名称", "white"),
             ];
             if admin {
-                lines.push(colored("管理：/pa item 核心编号 [在线玩家] [数量] | save | reload | import | mirror | status | explosions", "gray"));
+                lines.push(colored("管理：/pa item 核心编号 [在线玩家] [数量] | save | reload | import | mirror | status | settings | explosions", "gray"));
             }
             lines.push(colored("领地传送 /pa travel", "white"));
             return Ok(lines);
@@ -233,6 +235,29 @@ pub fn run(
                 None if service.store.is_some() => format!("Horizon | 领地 {count} | 正常"),
                 None => format!("Horizon | 领地 {count} | 未加载"),
             }
+        }
+        "settings" => {
+            let config = service.ready()?;
+            let settings = &config.settings;
+            let particle = settings.particle.effective();
+            let lines = [
+                format!(
+                    "已启用世界 {} 个，领地上限 {} 个，单个领地成员上限 {} 人",
+                    settings.enable_world.len(),
+                    settings.area_limit.max(0),
+                    settings.member_limit.max(0),
+                ),
+                format!(
+                    "成员输入时限 {} 秒，水平扩建边长上限 {} 格",
+                    settings.member_input_timeout.clamp(5, 300),
+                    settings.max_expansion_side_length,
+                ),
+                format!(
+                    "边界粒子每 {} 秒刷新，范围 {} 格，间距 {} 格，每人每轮上限 {} 个",
+                    particle.period, particle.range, particle.distance, particle.budget,
+                ),
+            ];
+            return Ok(lines.into_iter().map(message).collect());
         }
         "mirror" => {
             let mut lines = vec!["保护拦截计数（本次启动）：".into()];
